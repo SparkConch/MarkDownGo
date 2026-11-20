@@ -186,6 +186,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         homeWindow?.makeKeyAndOrderFront(nil)
     }
 
+    /// Hide the launcher after it handed off to a document. `orderOut` rather than `performClose`:
+    /// closing would fire the window-close bookkeeping and could bounce straight back to the home
+    /// screen, and the target must be this window — never whichever window happens to be key.
+    func closeHome() {
+        homeWindow?.orderOut(nil)
+    }
+
     @objc func showSettings(_ sender: Any?) {
         if settingsWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))

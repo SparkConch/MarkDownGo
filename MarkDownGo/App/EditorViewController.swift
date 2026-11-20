@@ -145,7 +145,9 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
         // paints immediately and the reflow happens after it.
         let showPreview = (newMode == .split)
         preview.isHidden = !showPreview
-        previewItem?.maximumThickness = showPreview ? .greatestFiniteMagnitude : 0
+        // NSSplitViewItem's default maximum; `.greatestFiniteMagnitude` exceeds the constraint
+        // constant limit and AppKit logs a substitution warning.
+        previewItem?.maximumThickness = showPreview ? NSSplitViewItem.unspecifiedDimension : 0
         previewItem?.minimumThickness = showPreview ? Layout.previewMinThickness : 0
         // Moving the divider is the expensive part (~0.5 s: it re-lays out every pane). Do it after
         // the switch has been painted so the mode change itself feels immediate.

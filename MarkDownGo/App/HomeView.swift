@@ -153,8 +153,10 @@ struct HomeView: View {
         closeLauncher()
     }
 
+    /// Close the launcher itself. Closing `NSApp.keyWindow` used to close the document that had
+    /// just become key, which made "new file" look like it did nothing.
     private func closeLauncher() {
-        NSApp.keyWindow?.performClose(nil)
+        (NSApp.delegate as? AppDelegate)?.closeHome()
     }
 }
 
