@@ -1,6 +1,6 @@
 import AppKit
 
-final class DocumentWindowController: NSWindowController, NSToolbarDelegate {
+final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
     let editor: EditorViewController
 
     private let modeIdentifier = NSToolbarItem.Identifier("mdg.mode")
@@ -28,6 +28,28 @@ final class DocumentWindowController: NSWindowController, NSToolbarDelegate {
 
         window.toolbarStyle = .unified
         window.toolbar = makeToolbar()
+    }
+
+    /// A new document must be typable immediately. `showWindow` runs before the view hierarchy is
+    /// in a window, so focus is claimed when the window actually becomes key (and once more on the
+    /// next turn, because AppKit picks its own initial responder during that same transition).
+    override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        window?.delegate = self
+        focusEditor()
+    }
+
+    func focusEditor() {
+        guard let window else { return }
+        window.makeFirstResponder(editor.sourceView)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, window.isKeyWindow else { return }
+            window.makeFirstResponder(self.editor.sourceView)
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        focusEditor()
     }
 
     /// Rebuilds the toolbar so its labels follow the language setting without a relaunch.

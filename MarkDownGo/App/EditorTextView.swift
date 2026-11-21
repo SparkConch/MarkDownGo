@@ -322,6 +322,23 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         window?.makeFirstResponder(self)
     }
 
+    // MARK: - Empty-document hint
+
+    /// Drawn, never inserted: a real placeholder string would be saved into the file.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty else { return }
+        let hint = L("editor.placeholder") as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: fontSize),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        let origin = textContainerOrigin
+        hint.draw(at: NSPoint(x: origin.x + (textContainer?.lineFragmentPadding ?? 0),
+                              y: origin.y + 2),
+                  withAttributes: attributes)
+    }
+
     // MARK: - Images
 
     override func paste(_ sender: Any?) {

@@ -11,6 +11,8 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
     private(set) var mode: Mode = .split
     private let document: Document
     private let editorView = EditorTextView()
+    /// The text view, for callers that need to hand it keyboard focus.
+    var sourceView: NSTextView { editorView }
     private(set) var preview: PreviewView!
     private let outline = OutlineViewController()
     private let scrollView = NSScrollView()

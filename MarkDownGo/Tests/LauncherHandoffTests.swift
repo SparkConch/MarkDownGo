@@ -32,6 +32,25 @@ final class LauncherHandoffTests: XCTestCase {
                       "orderOut avoids the close bookkeeping that bounces back to the launcher")
     }
 
+    func testNewWindowFocusesTheEditor() throws {
+        let controller = try read("MarkDownGo/App/DocumentWindowController.swift")
+        XCTAssertTrue(controller.contains("NSWindowDelegate"), "focus is claimed when the window becomes key")
+        XCTAssertTrue(controller.contains("window.makeFirstResponder(editor.sourceView)"))
+        XCTAssertTrue(controller.contains("func windowDidBecomeKey"))
+    }
+
+    func testEmptyEditorHintIsDrawnNotInserted() throws {
+        let editor = try read("MarkDownGo/App/EditorTextView.swift")
+        XCTAssertTrue(editor.contains("guard string.isEmpty else { return }"))
+        XCTAssertTrue(editor.contains("L(\"editor.placeholder\")"))
+        // A placeholder inserted into the text would be saved into the user's file.
+        XCTAssertFalse(editor.contains("string = L(\"editor.placeholder\")"))
+        for lang in ["en", "zh-Hans"] {
+            let strings = try read("MarkDownGo/Resources/\(lang).lproj/Localizable.strings")
+            XCTAssertTrue(strings.contains("\"editor.placeholder\""), "\(lang) missing the hint")
+        }
+    }
+
     func testSplitThicknessStaysWithinConstraintLimits() throws {
         let controller = try read("MarkDownGo/App/EditorViewController.swift")
         XCTAssertFalse(controller.contains("maximumThickness = showPreview ? .greatestFiniteMagnitude"),
