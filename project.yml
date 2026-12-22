@@ -71,7 +71,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sparkconch.MarkDownGo
         PRODUCT_NAME: MarkDownGo
-        MARKETING_VERSION: 0.2.1
+        MARKETING_VERSION: 0.2.2
         CURRENT_PROJECT_VERSION: 1
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MarkDownGo
@@ -131,7 +131,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sparkconch.MarkDownGo.quicklook
         PRODUCT_NAME: MarkDownGoQuickLook
-        MARKETING_VERSION: 0.2.1
+        MARKETING_VERSION: 0.2.2
         CURRENT_PROJECT_VERSION: 1
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
