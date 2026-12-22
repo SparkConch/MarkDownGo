@@ -27,6 +27,13 @@ final class FrontMatterTests: XCTestCase {
         XCTAssertFalse(fm.isEmpty)
     }
 
+    func testIndentedDelimitersAreContent() {
+        let header = "--- \ndesc: |\n  ---\n  ...\n  example\ntitle: X\n---\n"
+        XCTAssertEqual(FrontMatter.detect(in: header + "# Body").range.length, header.utf16.count)
+        XCTAssertTrue(FrontMatter.detect(in: "  ---\ntitle: X\n---\n").isEmpty)
+        XCTAssertFalse(MarkdownToHTML.render(header + "# Body").contains("example"))
+    }
+
     func testPlainDocumentHasNone() {
         XCTAssertTrue(FrontMatter.detect(in: "# Hello").isEmpty)
     }

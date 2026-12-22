@@ -37,7 +37,8 @@ public struct FrontMatter: Equatable {
     }
 
     private static func line(_ ns: NSString, _ start: Int, _ contentsEnd: Int) -> String {
-        ns.substring(with: NSRange(location: start, length: contentsEnd - start))
+        guard start < contentsEnd, ns.character(at: start) == 45 || ns.character(at: start) == 46 else { return "" }
+        return ns.substring(with: NSRange(location: start, length: contentsEnd - start))
             .trimmingCharacters(in: .whitespaces)
     }
 }

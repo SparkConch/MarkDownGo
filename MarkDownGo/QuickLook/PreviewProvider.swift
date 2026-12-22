@@ -1,10 +1,7 @@
 import AppKit
 import MarkDownGoCore
-import os
 import Quartz
 import WebKit
-
-private let log = Logger(subsystem: "com.sparkconch.MarkDownGo.quicklook", category: "preview")
 
 /// Finder preview for Markdown files.
 ///
@@ -29,55 +26,46 @@ final class PreviewProvider: NSViewController, QLPreviewingController {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-        let data: Data
         do {
-            data = try Data(contentsOf: url)
+            let text = try TextEncoding.decode(Data(contentsOf: url)).text
+            let (mode, theme) = Preferences.extensionSettings()
+            switch mode {
+            case .rendered:
+                showRendered(text, theme: theme, url: url)
+            case .wysiwyg:
+                showWysiwyg(text, theme: theme)
+            case .code:
+                showText(NSAttributedString(string: text, attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                    .foregroundColor: NSColor.textColor,
+                ]))
+            }
         } catch {
-            log.notice("read failed: \(url.lastPathComponent, privacy: .public) — \(error.localizedDescription, privacy: .public)")
-            showMessage("MarkDownGo 无法读取这个文件\n\n\(error.localizedDescription)")
-            handler(nil)
-            return
-        }
-
-        let encoding = TextEncoding.detect(data)
-        let text = String(data: data, encoding: encoding.cfEncoding)
-            ?? String(decoding: data, as: UTF8.self)
-        let mode = Preferences.extensionQuickLookMode()
-        let theme = Preferences.extensionTheme()
-        log.notice("preview \(url.lastPathComponent, privacy: .public) mode=\(mode.rawValue, privacy: .public) theme=\(theme.id, privacy: .public) bytes=\(data.count)")
-
-        switch mode {
-        case .rendered:
-            showRendered(text, theme: theme)
-        case .wysiwyg:
-            showWysiwyg(text, theme: theme)
-        case .code:
-            showSource(text)
+            showText(NSAttributedString(string: error.localizedDescription, attributes: [
+                .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
         }
         handler(nil)
     }
 
-    // MARK: - Code mode
-
-    private func showSource(_ text: String) {
+    private func showText(_ content: NSAttributedString, paper: NSColor = .textBackgroundColor,
+                          inset: NSSize = NSSize(width: 14, height: 12)) {
         // Frame first: `contentSize` is meaningless until the scroll view has bounds.
         let scroll = NSScrollView(frame: view.bounds)
         scroll.autoresizingMask = [.width, .height]
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = true
-        scroll.backgroundColor = .textBackgroundColor
+        scroll.backgroundColor = paper
 
         let contentSize = scroll.contentSize
         let textView = NSTextView(frame: NSRect(origin: .zero, size: contentSize))
-        textView.string = text
-        textView.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        textView.textColor = .textColor
-        textView.backgroundColor = .textBackgroundColor
+        textView.textStorage?.setAttributedString(content)
+        textView.backgroundColor = paper
         textView.drawsBackground = true
         textView.isEditable = false
         textView.isSelectable = true
-        textView.textContainerInset = NSSize(width: 14, height: 12)
+        textView.textContainerInset = inset
         textView.minSize = NSSize(width: 0, height: contentSize.height)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
                                   height: CGFloat.greatestFiniteMagnitude)
@@ -94,74 +82,17 @@ final class PreviewProvider: NSViewController, QLPreviewingController {
 
     // MARK: - Rendered mode
 
-    private func showRendered(_ text: String, theme: Theme) {
-        let body = MarkdownToHTML.render(text)
-        let css = theme.css(in: .main)
-        let dark = (theme.id == "ye")
-
-        // Base URL = our own Resources directory, so `preview/vendor/...` resolves to real files.
-        let base = Bundle.main.resourceURL
-        let html = """
-        <!doctype html>
-        <html>
-        <head>
-        <meta charset="utf-8">
-        <link rel="stylesheet" href="preview/vendor/katex/katex.min.css">
-        <script src="preview/vendor/katex/katex.min.js"></script>
-        <script src="preview/vendor/katex/auto-render.min.js"></script>
-        <script src="preview/vendor/mermaid/mermaid.min.js"></script>
-        <style>\(css)</style>
-        </head>
-        <body>
-        <main id="content">\(body)</main>
-        <script>
-        window.__MDG_DARK__ = \(dark ? "true" : "false");
-        (function () {
-        function wrapTables(root) {
-          root.querySelectorAll('table').forEach(function (table) {
-            if (table.parentElement.classList.contains('table-scroll')) return;
-            var wrapper = document.createElement('div');
-            wrapper.className = 'table-scroll';
-            table.parentNode.insertBefore(wrapper, table);
-            wrapper.appendChild(table);
-          });
-        }
-          var root = document.getElementById('content');
-          wrapTables(root);
-          root.querySelectorAll('pre > code.language-mermaid').forEach(function (code) {
-            var div = document.createElement('div');
-            div.className = 'mermaid';
-            div.textContent = code.textContent;
-            code.parentElement.replaceWith(div);
-          });
-          try {
-            renderMathInElement(root, {
-              delimiters: [
-                {left: '$$', right: '$$', display: true},
-                {left: '\\\\[', right: '\\\\]', display: true},
-                {left: '$', right: '$', display: false},
-                {left: '\\\\(', right: '\\\\)', display: false}
-              ],
-              ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
-            });
-          } catch (e) {}
-          try {
-            mermaid.initialize({ startOnLoad: false, securityLevel: 'loose',
-                                 theme: window.__MDG_DARK__ ? 'dark' : 'default' });
-            mermaid.run({ querySelector: '.mermaid' });
-          } catch (e) {}
-        })();
-        </script>
-        </body>
-        </html>
-        """
-
-        let web = WKWebView(frame: view.bounds, configuration: WKWebViewConfiguration())
-        web.autoresizingMask = [.width, .height]
-        web.setValue(false, forKey: "drawsBackground")
-        web.loadHTMLString(html, baseURL: base)
+    private func showRendered(_ text: String, theme: Theme, url: URL) {
+        let scheme = PreviewScheme()
+        scheme.documentURLProvider = { url }
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(scheme, forURLScheme: PreviewScheme.scheme)
+        let web = WKWebView(frame: view.bounds, configuration: configuration)
+        let body = MarkdownToHTML.render(text).replacingOccurrences(
+            of: "<img src=\"images/", with: "<img src=\"mdg-preview://page/images/"
+        )
+        web.loadHTMLString(PreviewScheme.shell(theme: theme, body: body), baseURL: PreviewScheme.resourceRoot)
         install(web)
-        log.notice("rendered html bytes=\(html.utf8.count) base=\(base?.lastPathComponent ?? "nil", privacy: .public)")
     }
 
     // MARK: - WYSIWYG mode
@@ -186,36 +117,12 @@ final class PreviewProvider: NSViewController, QLPreviewingController {
                 .paragraphStyle: body,
             ]
         )
+        var styles: [StyleKind: [NSAttributedString.Key: Any]] = [:]
         for token in content.tokens {
-            attributed.addAttributes(attributes(for: token.kind, ink: ink), range: token.range)
+            if styles[token.kind] == nil { styles[token.kind] = attributes(for: token.kind, ink: ink) }
+            attributed.addAttributes(styles[token.kind] ?? [:], range: token.range)
         }
-        let scroll = NSScrollView(frame: view.bounds)
-        scroll.autoresizingMask = [.width, .height]
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = paper
-
-        let contentSize = scroll.contentSize
-        let textView = NSTextView(frame: NSRect(origin: .zero, size: contentSize))
-        textView.textStorage?.setAttributedString(attributed)
-        textView.backgroundColor = paper
-        textView.drawsBackground = true
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.textContainerInset = NSSize(width: 32, height: 28)
-        textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
-        textView.minSize = NSSize(width: 0, height: contentSize.height)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                  height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainer?.containerSize = NSSize(width: contentSize.width,
-                                                      height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainer?.widthTracksTextView = true
-
-        scroll.documentView = textView
-        install(scroll)
-        log.notice("wysiwyg chars=\(content.string.count) shown=\(content.tokens.count)")
+        showText(attributed, paper: paper, inset: NSSize(width: 32, height: 28))
     }
 
     private static let bodySize: CGFloat = 16
@@ -249,32 +156,6 @@ final class PreviewProvider: NSViewController, QLPreviewingController {
             return [:]
         }
     }
-    // MARK: - Fallback
-
-    private func showMessage(_ message: String) {
-        let scroll = NSScrollView(frame: view.bounds)
-        scroll.autoresizingMask = [.width, .height]
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .textBackgroundColor
-
-        let contentSize = scroll.contentSize
-        let textView = NSTextView(frame: NSRect(origin: .zero, size: contentSize))
-        textView.string = message
-        textView.font = .systemFont(ofSize: 13)
-        textView.textColor = .secondaryLabelColor
-        textView.backgroundColor = .textBackgroundColor
-        textView.drawsBackground = true
-        textView.isEditable = false
-        textView.textContainerInset = NSSize(width: 20, height: 18)
-        textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-
-        scroll.documentView = textView
-        install(scroll)
-    }
-
     // MARK: - Hosting
 
     private func install(_ child: NSView) {
@@ -284,8 +165,6 @@ final class PreviewProvider: NSViewController, QLPreviewingController {
         view.addSubview(child)
         contentView = child
         preferredContentSize = NSSize(width: 820, height: 600)
-        let size = NSStringFromRect(view.bounds)
-        log.notice("installed \(String(describing: type(of: child)), privacy: .public) in \(size, privacy: .public)")
     }
 
     override func loadView() {

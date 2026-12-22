@@ -33,6 +33,16 @@ final class ScrollSyncContractTests: XCTestCase {
         // Recomputing heading offsets lays out the whole document; it must stay cached.
         XCTAssertTrue(editor.contains("func invalidateHeadingTops()"))
     }
+
+    func testResizingPanesReflowsBothSides() throws {
+        let editor = try read("MarkDownGo/App/EditorTextView.swift")
+        let controller = try read("MarkDownGo/App/EditorViewController.swift")
+        XCTAssertTrue(editor.contains("textContainer?.containerSize.width"))
+        XCTAssertTrue(controller.contains("NSSplitView.didResizeSubviewsNotification"))
+        XCTAssertTrue(controller.contains("editorView.scrollToSection(position"))
+        XCTAssertTrue(controller.contains("preview.scrollToSection(position"))
+    }
+
     func testModeSwitchAvoidsSynchronousSplitRelayout() throws {
         let controller = try read("MarkDownGo/App/EditorViewController.swift")
         // The preview must not be collapsed or repositioned synchronously inside setMode; the

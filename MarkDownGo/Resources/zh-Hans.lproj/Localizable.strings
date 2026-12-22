@@ -45,8 +45,12 @@
 "settings.imageMode.directory" = "存到 images/ 文件夹";
 "settings.imageMode.base64" = "内联 base64";
 "settings.language" = "界面语言";
-"settings.restart.title" = "语言将在重启后生效";
-"settings.restart.body" = "重启 MarkDownGo 以切换界面语言。";
+"theme.xuan" = "宣纸";
+"theme.xuan.summary" = "暖骨白纸面 · 墨黑衬线标题";
+"theme.zhu" = "朱批";
+"theme.zhu.summary" = "宣纸底 · 印章朱红批注";
+"theme.ye" = "夜读";
+"theme.ye.summary" = "深炭底 · 米白正文";
 
 "home.open" = "打开文件";
 "home.new" = "新建文件";

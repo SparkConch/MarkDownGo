@@ -9,8 +9,9 @@ enum RecentDocuments {
     static func remove(_ url: URL) {
         let controller = NSDocumentController.shared
         let target = url.standardizedFileURL
-        let keep = controller.recentDocumentURLs.filter { $0.standardizedFileURL != target }
-        guard keep.count != controller.recentDocumentURLs.count else { return }
+        let recents = controller.recentDocumentURLs
+        let keep = recents.filter { $0.standardizedFileURL != target }
+        guard keep.count != recents.count else { return }
         controller.clearRecentDocuments(nil)
         for item in keep.reversed() {
             controller.noteNewRecentDocumentURL(item)

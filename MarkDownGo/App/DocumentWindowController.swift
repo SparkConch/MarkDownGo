@@ -34,12 +34,14 @@ final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSW
     /// in a window, so focus is claimed when the window actually becomes key (and once more on the
     /// next turn, because AppKit picks its own initial responder during that same transition).
     override func showWindow(_ sender: Any?) {
+        window?.initialFirstResponder = editor.sourceView
         super.showWindow(sender)
+        (NSApp.delegate as? AppDelegate)?.closeHome()
         window?.delegate = self
         focusEditor()
     }
 
-    func focusEditor() {
+    private func focusEditor() {
         guard let window else { return }
         window.makeFirstResponder(editor.sourceView)
         DispatchQueue.main.async { [weak self] in
@@ -49,6 +51,7 @@ final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSW
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        guard let window, window.firstResponder == nil || window.firstResponder === window else { return }
         focusEditor()
     }
 

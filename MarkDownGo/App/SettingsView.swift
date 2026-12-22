@@ -34,13 +34,14 @@ struct SettingsView: View {
     @AppStorage(PreferenceKey.quickLookMode) private var quickLookMode = QuickLookMode.rendered.rawValue
     @State private var isDefaultHandler = DefaultHandler.isCurrent
     @State private var currentHandlerName = DefaultHandler.currentHandlerName
-    @State private var revision = 0
 
     var body: some View {
         Form {
             HStack {
                 Text(L("settings.fontSize"))
-                Slider(value: $fontSize, in: 11...24, step: 1) { _ in Preferences.notifyChanged() }
+                Slider(value: $fontSize, in: 11...24, step: 1) { editing in
+                    if !editing { Preferences.notifyChanged(PreferenceKey.fontSize) }
+                }
                 Text("\(Int(fontSize)) pt")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -57,13 +58,13 @@ struct SettingsView: View {
                 ForEach(Theme.all) { item in
                     HStack(spacing: 8) {
                         ThemeSwatch(theme: item)
-                        Text(item.displayName)
+                        Text(L("theme.\(item.id)"))
                     }
                     .tag(item.id)
                 }
             }
-            .onChange(of: theme) { _ in Preferences.notifyChanged() }
-            Text(Theme.named(theme).summary)
+            .onChange(of: theme) { _ in Preferences.notifyChanged(PreferenceKey.theme) }
+            Text(L("theme.\(theme).summary"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -88,10 +89,10 @@ struct SettingsView: View {
 
             Picker(L("settings.quickLook"), selection: $quickLookMode) {
                 ForEach(QuickLookMode.allCases, id: \.rawValue) { mode in
-                    Text(mode.displayName).tag(mode.rawValue)
+                    Text(L(mode.localizationKey)).tag(mode.rawValue)
                 }
             }
-            .onChange(of: quickLookMode) { _ in Preferences.notifyChanged() }
+            .onChange(of: quickLookMode) { _ in Preferences.notifyChanged(PreferenceKey.quickLookMode) }
             Text(L("settings.quickLook.hint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -101,26 +102,24 @@ struct SettingsView: View {
                     Text(L("settings.appearance.\(mode.rawValue)")).tag(mode.rawValue)
                 }
             }
-            .onChange(of: appearance) { _ in Preferences.notifyChanged() }
+            .onChange(of: appearance) { _ in Preferences.notifyChanged(PreferenceKey.appearance) }
             Picker(L("settings.language"), selection: $language) {
                 ForEach(InterfaceLanguage.allCases, id: \.rawValue) { item in
-                    Text(L(item == .system ? "settings.language.system" : "settings.language.\(item.rawValue)"))
+                    Text(L("settings.language.\(item.rawValue)"))
                         .tag(item.rawValue)
                 }
-            }
-            .onChange(of: language) { newValue in
-                // Applies live: the delegate rebuilds menus and refreshes every window.
-                Preferences.applyLanguage(InterfaceLanguage(rawValue: newValue) ?? .system)
-                Preferences.notifyChanged()
             }
         }
         .padding(24)
         .frame(width: 460)
-        .id(revision)
-        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in revision += 1 }
-        .onChange(of: softWrap) { _ in Preferences.notifyChanged() }
-        .onChange(of: lineNumbers) { _ in Preferences.notifyChanged() }
-        .onChange(of: imageMode) { _ in Preferences.notifyChanged() }
+        .id(language)
+        .onChange(of: language) { newValue in
+            Preferences.applyLanguage(InterfaceLanguage(rawValue: newValue) ?? .system)
+            Preferences.notifyChanged(PreferenceKey.language)
+            refreshHandlerState()
+        }
+        .onChange(of: softWrap) { _ in Preferences.notifyChanged(PreferenceKey.softWrap) }
+        .onChange(of: lineNumbers) { _ in Preferences.notifyChanged(PreferenceKey.lineNumbers) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshHandlerState()
         }

@@ -5,8 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private var homeWindow: NSWindow?
-    /// Set when LaunchServices asks us to open a file during startup.
-    private var claimedByOpenRequest = false
+    private var pendingOpens = 0
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         Preferences.registerDefaults()
@@ -19,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
-        mirrorPreferencesForExtension()
+        Preferences.writeExtensionConfig()
         scheduleHomeIfUnclaimed()
         // Warm the WebContent process right after launch; the first document then starts its
         // preview against a live process instead of paying process spawn latency.
@@ -33,16 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    /// Mirrors the settings the QuickLook extension needs into the shared App Group. The extension
-    /// is sandboxed and cannot read our own UserDefaults domain.
-    private func mirrorPreferencesForExtension() {
-        Preferences.writeExtensionConfig()
-    }
-
     @objc private func preferencesChanged(_ note: Notification) {
-        applyAppearance()
-        mirrorPreferencesForExtension()
-        // Menus and every open window re-read their strings; no relaunch.
+        switch note.object as? String {
+        case PreferenceKey.appearance: applyAppearance(); return
+        case PreferenceKey.theme, PreferenceKey.quickLookMode: Preferences.writeExtensionConfig(); return
+        case PreferenceKey.language: settingsWindow?.title = L("menu.settings")
+        default: return
+        }
         NSApp.mainMenu = MainMenu.build()
         for window in NSApp.windows {
             (window.windowController as? DocumentWindowController)?.refreshLocalization()
@@ -99,10 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     FileHandle.standardError.write(Data("SMOKE lang \(tag): open=\(openItem) split=\(modeItem) home=\(Localization.string("home.open"))\n".utf8))
                 }
                 UserDefaults.standard.set(InterfaceLanguage.english.rawValue, forKey: PreferenceKey.language)
-                Preferences.notifyChanged()
+                Preferences.notifyChanged(PreferenceKey.language)
                 report("en")
                 UserDefaults.standard.set(InterfaceLanguage.chinese.rawValue, forKey: PreferenceKey.language)
-                Preferences.notifyChanged()
+                Preferences.notifyChanged(PreferenceKey.language)
                 report("zh")
             }
         case "new":
@@ -131,19 +127,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A document was requested during launch (Finder "Open With", `open -a`, drag onto the Dock
     /// icon). The launcher must not appear at all in that case.
     func application(_ application: NSApplication, open urls: [URL]) {
-        claimedByOpenRequest = true
-        homeWindow?.orderOut(nil)
+        pendingOpens += urls.count
         for url in urls {
-            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
-                if let error {
-                    FileHandle.standardError.write(Data("open failed for \(url.lastPathComponent): \(error)\n".utf8))
-                }
+            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] document, _, error in
+                guard let self else { return }
+                self.pendingOpens -= 1
+                if document != nil { self.closeHome() }
+                if let error { NSApp.presentError(error) }
+                if self.pendingOpens == 0, NSDocumentController.shared.documents.isEmpty { self.showHome(nil) }
             }
-        }
-        // Release the claim once the documents are on screen, so closing them later still returns
-        // to the launcher.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.claimedByOpenRequest = false
         }
     }
 
@@ -152,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// of the way.
     private func scheduleHomeIfUnclaimed() {
         DispatchQueue.main.asyncAfter(deadline: .now() + Layout.homeRevealDelay) { [weak self] in
-            guard let self, !self.claimedByOpenRequest else { return }
+            guard let self, self.pendingOpens == 0 else { return }
             guard NSDocumentController.shared.documents.isEmpty else { return }
             self.showHome(nil)
         }
@@ -215,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let others = NSApp.windows.contains {
                 $0.isVisible && !($0 is NSPanel) && $0 !== self.homeWindow && $0 !== self.settingsWindow
             }
-            if !others { self.showHome(nil) }
+            if !others, self.pendingOpens == 0 { self.showHome(nil) }
         }
     }
 }

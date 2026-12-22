@@ -88,4 +88,40 @@ final class StylerTests: XCTestCase {
         XCTAssertNotNil(first(styled, 0, .codeSpan))
         XCTAssertNotNil(first(styled, 0, .quoteMark))
     }
+
+    func testIncrementalEditsMatchFullScan() {
+        let cases = [
+            ("# Head\n中文 **bold**\n## End", "中文", "😀X"),
+            ("# Head\r\nabc\r\n*end*", "b", "中\r\n文"),
+            ("first\nsecond\n# tail", "t\ns", "**X**"),
+            ("intro\nabc", "abc", ""),
+            ("intro\nabc", "abc", "line\n\n- [x] item\n"),
+            ("intro\n\n## tail", "\n\n", "\n"),
+        ]
+        for (initial, original, replacement) in cases {
+            let text = NSMutableString(string: initial)
+            var styled = Styler.style(initial)
+            let old = text.range(of: original)
+            let range = NSRange(location: old.location, length: replacement.utf16.count)
+            text.replaceCharacters(in: old, with: replacement)
+            XCTAssertNotNil(Styler.update(&styled, in: text, editedRange: range, delta: range.length - old.length))
+            let full = Styler.style(text as String)
+            XCTAssertEqual(styled.lines, full.lines, initial)
+            XCTAssertEqual(styled.tokens, full.tokens, initial)
+        }
+    }
+
+    func testBlockBoundaryEditsRequestFullScan() {
+        for (initial, replacement) in [("Title\nX\nbody", "---"), ("X\n===", "# Title"),
+                                       ("X\ntext", "```"), ("~~~\nX\n~~~", "## heading"),
+                                       ("---\nX\n---", "title: Hi")] {
+            let text = NSMutableString(string: initial)
+            var styled = Styler.style(initial)
+            let old = text.range(of: "X")
+            text.replaceCharacters(in: old, with: replacement)
+            let range = NSRange(location: old.location, length: replacement.utf16.count)
+            XCTAssertNil(Styler.update(&styled, in: text, editedRange: range, delta: range.length - 1))
+            XCTAssertEqual(styled.tokens, Styler.style(initial).tokens)
+        }
+    }
 }
