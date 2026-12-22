@@ -25,11 +25,8 @@ public enum MarkdownToHTML {
             }
         }
 
-        var bytes = Array(body.utf8)
-        bytes.withUnsafeBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            cmark_parser_feed(parser, UnsafeRawPointer(base).assumingMemoryBound(to: CChar.self), buffer.count)
-        }
+        let length = body.utf8.count
+        body.withCString { cmark_parser_feed(parser, $0, length) }
 
         guard let document = cmark_parser_finish(parser) else { return "" }
         defer { cmark_node_free(document) }

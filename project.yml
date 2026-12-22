@@ -35,6 +35,13 @@ targets:
     platform: macOS
     sources:
       - path: MarkDownGo/Core
+      # Both processes already load this framework; ship offline assets only once.
+      - path: MarkDownGo/Resources/preview
+        type: folder
+        buildPhase: resources
+      - path: MarkDownGo/Resources/Themes
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: SwiftCMark
         product: cmark-gfm
@@ -55,12 +62,6 @@ targets:
         excludes:
           - "preview/**"
           - "Themes/**"
-      - path: MarkDownGo/Resources/preview
-        type: folder
-        buildPhase: resources
-      - path: MarkDownGo/Resources/Themes
-        type: folder
-        buildPhase: resources
     dependencies:
       - target: MarkDownGoCore
       - target: MarkDownGoQuickLook
@@ -70,7 +71,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sparkconch.MarkDownGo
         PRODUCT_NAME: MarkDownGo
-        MARKETING_VERSION: 0.2.1
+        MARKETING_VERSION: 0.2.2
         CURRENT_PROJECT_VERSION: 1
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MarkDownGo
@@ -121,15 +122,7 @@ targets:
       - path: MarkDownGo/QuickLook
         excludes:
           - "Info.plist"
-      # Shared with the app so the Finder preview renders through exactly the same shell,
-      # theme injection and custom scheme — no second implementation to drift.
       - path: MarkDownGo/App/PreviewScheme.swift
-      - path: MarkDownGo/Resources/Themes
-        type: folder
-        buildPhase: resources
-      - path: MarkDownGo/Resources/preview
-        type: folder
-        buildPhase: resources
     dependencies:
       - target: MarkDownGoCore
       - sdk: WebKit.framework
@@ -138,7 +131,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sparkconch.MarkDownGo.quicklook
         PRODUCT_NAME: MarkDownGoQuickLook
-        MARKETING_VERSION: 0.2.1
+        MARKETING_VERSION: 0.2.2
         CURRENT_PROJECT_VERSION: 1
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES

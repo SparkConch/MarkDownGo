@@ -22,8 +22,10 @@ public enum Outline {
             let lineStart = styled.lines[index].location
             for token in tokens {
                 guard case .headingText(let level) = token.kind else { continue }
-                let title = ns.substring(with: token.range)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+                var title = ns.substring(with: token.range).trimmingCharacters(in: .whitespaces)
+                if case .headingMark = tokens.first?.kind, title.last == "#" {
+                    title = title.replacingOccurrences(of: "(^|[ \\t]+)#+$", with: "", options: .regularExpression)
+                }
                 guard !title.isEmpty else { continue }
                 result.append(Heading(level: level, title: title, lineStart: lineStart))
                 break

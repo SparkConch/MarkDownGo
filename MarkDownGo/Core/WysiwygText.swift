@@ -36,33 +36,41 @@ public struct WysiwygText {
         }
         edits = merged(edits)
 
-        // Rebuild the string segment by segment so the surviving text keeps its order.
-        var out = ""
+        // Prefix deltas let each source boundary be remapped with a binary search over edits.
+        var cumulativeOffsets = [Int](repeating: 0, count: edits.count + 1)
+        for index in edits.indices {
+            cumulativeOffsets[index + 1] = cumulativeOffsets[index]
+                + (edits[index].replacement as NSString).length - edits[index].range.length
+        }
+
+        // Append segments into one buffer instead of repeatedly copying a growing String.
+        let output = NSMutableString(capacity: source.length)
         var cursor = 0
         for edit in edits {
             if edit.range.location > cursor {
-                out += source.substring(with: NSRange(location: cursor,
-                                                      length: edit.range.location - cursor))
+                output.append(source.substring(with: NSRange(location: cursor,
+                                                             length: edit.range.location - cursor)))
             }
-            out += edit.replacement
+            output.append(edit.replacement)
             cursor = max(cursor, NSMaxRange(edit.range))
         }
         if cursor < source.length {
-            out += source.substring(from: cursor)
+            output.append(source.substring(from: cursor))
         }
 
-        let outLength = (out as NSString).length
+        let outputString = output as String
+        let outLength = output.length
         var tokens: [StyleToken] = []
         for lineTokens in styled.tokens {
             for token in lineTokens where !needsEdit(token) && token.kind != .frontMatter {
-                let start = position(token.range.location, edits: edits)
-                let end = position(NSMaxRange(token.range), edits: edits)
+                let start = position(token.range.location, edits: edits, cumulativeOffsets: cumulativeOffsets)
+                let end = position(NSMaxRange(token.range), edits: edits, cumulativeOffsets: cumulativeOffsets)
                 guard end > start, start >= 0, end <= outLength else { continue }
                 tokens.append(StyleToken(range: NSRange(location: start, length: end - start),
                                         kind: token.kind))
             }
         }
-        return WysiwygText(string: out, tokens: tokens)
+        return WysiwygText(string: outputString, tokens: tokens)
     }
 
     // MARK: - Edits
@@ -73,12 +81,7 @@ public struct WysiwygText {
     }
 
     private static func needsEdit(_ token: StyleToken) -> Bool {
-        switch token.kind {
-        case .linkURL:
-            return true
-        default:
-            return token.kind.isMarker
-        }
+        token.kind.isMarker || token.kind == .linkURL
     }
 
     private static func replacement(for token: StyleToken, in source: NSString, hasTask: Bool) -> String {
@@ -87,9 +90,9 @@ public struct WysiwygText {
             : ""
         switch token.kind {
         case .listMark:
-            // "1." carries meaning, and a task line draws its own box — only bare bullets get a dot.
-            if hasTask { return "" }
-            return text.contains(where: \.isNumber) ? "" : "• "
+            // Keep ordered markers; bare bullets become a dot unless a task box replaces them.
+            if text.first?.isNumber == true { return text }
+            return hasTask ? "" : "• "
         case .taskMark:
             let checked = text.lowercased().contains("x")
             return checked ? "☑ " : "☐ "
@@ -116,20 +119,24 @@ public struct WysiwygText {
         return result
     }
 
-    /// Where a source offset ends up once the edits are applied. A boundary inside an edit resolves
-    /// to the edit's leading edge, so tokens never get positive length from deleted text.
-    private static func position(_ location: Int, edits: [Edit]) -> Int {
-        var shift = 0
-        for edit in edits {
-            if NSMaxRange(edit.range) <= location {
-                shift += (edit.replacement as NSString).length - edit.range.length
-            } else if edit.range.location < location {
-                shift += -(location - edit.range.location)
-                break
+    /// Remap an offset using the prefix delta of completed edits and one binary search.
+    /// A boundary inside an edit resolves to its leading edge, matching the previous mapping.
+    private static func position(_ location: Int, edits: [Edit], cumulativeOffsets: [Int]) -> Int {
+        var low = 0
+        var high = edits.count
+        while low < high {
+            let middle = (low + high) / 2
+            if NSMaxRange(edits[middle].range) <= location {
+                low = middle + 1
             } else {
-                break
+                high = middle
             }
         }
-        return location + shift
+
+        var mapped = location + cumulativeOffsets[low]
+        if low < edits.count, edits[low].range.location < location {
+            mapped -= location - edits[low].range.location
+        }
+        return mapped
     }
 }

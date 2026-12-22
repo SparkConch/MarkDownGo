@@ -14,18 +14,16 @@ jobs:
       - name: Install xcodegen
         run: brew install xcodegen
       - name: Build (arm64, ad-hoc)
-        run: |
-          xcodegen generate
-          xcodebuild -project MarkDownGo.xcodeproj -scheme MarkDownGo -configuration Release -derivedDataPath build ARCHS=arm64 CODE_SIGN_IDENTITY=- build
-          scripts/strip-and-sign.sh Release
+        run: make build
       - name: Test
-        run: xcodebuild -project MarkDownGo.xcodeproj -scheme MarkDownGo -configuration Debug -derivedDataPath build test
+        run: make test
       - name: Package dmg
-        run: scripts/make-dmg.sh "${GITHUB_REF_NAME#v}"
+        run: scripts/make-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: MarkDownGo-dmg
           path: dist/*.dmg
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -34,15 +32,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - run: brew install xcodegen
-      - name: Build & package
-        run: |
-          xcodegen generate
-          xcodebuild -project MarkDownGo.xcodeproj -scheme MarkDownGo -configuration Release -derivedDataPath build ARCHS=arm64 CODE_SIGN_IDENTITY=- build
-          scripts/strip-and-sign.sh Release
-          scripts/make-dmg.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/download-artifact@v4
+        with:
+          name: MarkDownGo-dmg
+          path: dist
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.dmg
+          fail_on_unmatched_files: true
           overwrite_files: true

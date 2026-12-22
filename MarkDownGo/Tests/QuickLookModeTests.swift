@@ -21,7 +21,7 @@ final class QuickLookModeTests: XCTestCase {
 
     func testEveryModeHasAName() {
         for mode in QuickLookMode.allCases {
-            XCTAssertFalse(mode.displayName.isEmpty, "\(mode.rawValue) has no display name")
+            XCTAssertEqual(mode.localizationKey, "quicklook.mode.\(mode.rawValue)")
         }
     }
 }

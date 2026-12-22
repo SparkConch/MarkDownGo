@@ -6,7 +6,7 @@ import MarkDownGoCore
 ///
 /// TextKit 1 on purpose: attribute edits go through `textStorage`, and touching `textStorage` on a
 /// TextKit 2 view downgrades it to TK1 anyway — explicit beats silent (SPEC §3).
-final class EditorTextView: NSTextView, NSTextViewDelegate {
+final class EditorTextView: NSTextView, NSTextStorageDelegate {
     var onChange: ((String) -> Void)?
     var documentURLProvider: (() -> URL?)?
     weak var ruler: LineNumberRulerView?
@@ -14,14 +14,20 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var wysiwyg = false {
         didSet {
             guard wysiwyg != oldValue else { return }
-            let previousLine = visibleLine
-            visibleLine = wysiwyg ? (styled.lines.isEmpty ? 0 : styled.lineIndex(forCharacter: selectedRange().location)) : -1
+            invalidateHeadingTops()
+            visibleLine = caretLine
             applyMarkers(on: styled.tokens.indices, visibleLine: visibleLine)
-            if previousLine >= 0 { applyMarkers(on: [previousLine], visibleLine: visibleLine) }
         }
     }
     private(set) var styled: StyledText = .empty
     private var visibleLine = -1
+    private var caretLine: Int { wysiwyg ? styled.lineIndex(forCharacter: selectedRange().location) : -1 }
+    private var pendingEdit: (range: NSRange, delta: Int)?
+    private var fontSize = CGFloat(Preferences.fontSize)
+    private var styles: [StyleKind: [NSAttributedString.Key: Any]] = [:]
+    private lazy var hiddenMarker: [NSAttributedString.Key: Any] = [
+        .paragraphStyle: bodyStyle, .foregroundColor: NSColor.clear, .font: NSFont.systemFont(ofSize: 0.1),
+    ]
     private let imageStore = ImageStore()
     private let bodyStyle: NSMutableParagraphStyle
 
@@ -50,7 +56,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     private func setup() {
-        delegate = self
+        textStorage?.delegate = self
         allowsUndo = true
         isRichText = false
         importsGraphics = false
@@ -73,19 +79,38 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     func applyPreferences() {
-        let widthTracks = Preferences.softWrap
-        textContainer?.widthTracksTextView = widthTracks
-        isHorizontallyResizable = !widthTracks
+        let wrap = Preferences.softWrap
+        textContainer?.widthTracksTextView = wrap
+        isHorizontallyResizable = !wrap
+        enclosingScrollView?.hasHorizontalScroller = !wrap
+        if !wrap {
+            textContainer?.containerSize.width = .greatestFiniteMagnitude
+        } else if let clip = enclosingScrollView?.contentView {
+            setFrameSize(NSSize(width: clip.bounds.width, height: bounds.height))
+        }
+        invalidateHeadingTops()
+        if fontSize != CGFloat(Preferences.fontSize) {
+            fontSize = CGFloat(Preferences.fontSize)
+            styles.removeAll()
+            applyStyles(on: styled.lines.indices)
+        }
         needsDisplay = true
-        restyle()
     }
 
     func setMarkdown(_ text: String) {
         string = text
+        pendingEdit = nil
         restyle()
     }
 
     // MARK: - Change pipeline
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        // Multiple separate storage events (e.g. replace-all) need a fresh scan.
+        pendingEdit = pendingEdit == nil ? (editedRange, delta) : (NSRange(location: NSNotFound, length: 0), 0)
+    }
 
     override func didChangeText() {
         super.didChangeText()
@@ -95,9 +120,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        guard wysiwyg else { return }
+        guard wysiwyg, pendingEdit == nil else { return }
         let previousLine = visibleLine
-        let line = styled.lines.isEmpty ? 0 : styled.lineIndex(forCharacter: selectedRange().location)
+        let line = caretLine
         guard line != previousLine else { return }
         visibleLine = line
         applyMarkers(on: [previousLine, line], visibleLine: line)
@@ -107,29 +132,34 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     private func restyle() {
         invalidateHeadingTops()
-        styled = Styler.style(string)
-        let caret = selectedRange().location
-        visibleLine = wysiwyg ? (styled.lines.isEmpty ? 0 : styled.lineIndex(forCharacter: caret)) : -1
-        applyAll(visibleLine: visibleLine)
-        ruler?.update(lineStarts: styled.lines.map(\.location))
+        defer { pendingEdit = nil; ruler?.needsDisplay = true }
+        if let edit = pendingEdit, edit.range.location != NSNotFound, let storage = textStorage,
+           (!wysiwyg || styled.lineIndex(forCharacter: edit.range.location) == visibleLine),
+           let changed = Styler.update(&styled, in: storage.mutableString, editedRange: edit.range, delta: edit.delta) {
+            visibleLine = caretLine
+            applyStyles(on: changed)
+            if wysiwyg && !changed.contains(visibleLine) { applyMarkers(on: [visibleLine], visibleLine: visibleLine) }
+        } else {
+            styled = Styler.style(string)
+            visibleLine = caretLine
+            applyStyles(on: styled.lines.indices)
+        }
     }
 
-    /// Full-document pass. The scanner is one line loop, so per-keystroke restyling stays cheap for
-    /// the document sizes this editor targets.
-    /// `shortcut: no incremental restyle, measure with real 1 MB documents before adding one`.
-    private func applyAll(visibleLine: Int) {
-        guard let storage = textStorage else { return }
+    private func applyStyles(on lines: Range<Int>) {
+        guard let storage = textStorage, !lines.isEmpty else { needsDisplay = true; return }
+        let start = styled.lines[lines.lowerBound].location
+        let end = lines.upperBound < styled.lines.count ? styled.lines[lines.upperBound].location : storage.length
         let undo = undoManager
         undo?.disableUndoRegistration()
         storage.beginEditing()
-        storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
-        for index in styled.tokens.indices {
+        storage.setAttributes(baseAttributes, range: NSRange(location: start, length: end - start))
+        for index in lines {
             let visible = (index == visibleLine)
             for token in styled.tokens[index] { apply(token, visible: visible) }
         }
         storage.endEditing()
         undo?.enableUndoRegistration()
-        needsDisplay = true
     }
 
     /// Mode switches and caret moves only change marker visibility; text-token styling is stable,
@@ -139,8 +169,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let undo = undoManager
         undo?.disableUndoRegistration()
         storage.beginEditing()
-        var seen = Set<Int>()
-        for index in lines where styled.tokens.indices.contains(index) && seen.insert(index).inserted {
+        for index in lines where styled.tokens.indices.contains(index) {
             for token in styled.tokens[index] where token.kind.isMarker {
                 apply(token, visible: index == visibleLine)
             }
@@ -154,11 +183,17 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.textColor, .paragraphStyle: bodyStyle]
     }
 
-    private var fontSize: CGFloat { CGFloat(Preferences.fontSize) }
-
     private func apply(_ token: StyleToken, visible: Bool) {
-        guard let storage = textStorage, let manager = NSFontManager.shared as NSFontManager? else { return }
-        let hide = wysiwyg && token.kind.isMarker && !visible
+        guard let storage = textStorage, NSMaxRange(token.range) <= storage.length else { return }
+        if wysiwyg && token.kind.isMarker && !visible {
+            storage.setAttributes(hiddenMarker, range: token.range)
+            return
+        }
+        if let cached = styles[token.kind] {
+            storage.setAttributes(cached, range: token.range)
+            return
+        }
+        let manager = NSFontManager.shared
         var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: bodyStyle, .foregroundColor: NSColor.textColor]
         var font = NSFont.systemFont(ofSize: fontSize)
 
@@ -202,11 +237,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             attributes[.foregroundColor] = NSColor.systemGray
         }
 
-        if hide {
-            attributes[.foregroundColor] = NSColor.clear
-            font = NSFont.systemFont(ofSize: 0.1)
-        }
         attributes[.font] = font
+        styles[token.kind] = attributes
         storage.setAttributes(attributes, range: token.range)
     }
 
@@ -256,60 +288,56 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     /// Y offset of a source position, laid out on demand so it is correct before first display.
     func offsetY(forCharacter location: Int) -> CGFloat {
-        guard let manager = layoutManager else { return 0 }
-        let clamped = min(max(0, location), max(0, (string as NSString).length - 1))
+        guard let manager = layoutManager, let length = textStorage?.length, length > 0 else { return 0 }
+        let clamped = min(max(0, location), length - 1)
         manager.ensureLayout(forCharacterRange: NSRange(location: clamped, length: 1))
         let glyph = manager.glyphIndexForCharacter(at: clamped)
         return textContainerOrigin.y + manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
     }
 
-    /// Heading offsets are cached per text revision: computing them lays out the document, and
-    /// doing that on every scroll event is what made entering split view stall.
-    private var headingTops: [CGFloat] = []
-    private var headingTopsKey: Int = -1
+    // A divider drag rewraps text without changing a single character. Cache only the anchors
+    // we visit, and only for the actual width TextKit used to lay out this revision.
+    private var headingTops: [Int: CGFloat] = [:]
+    private var layoutWidth: CGFloat = 0
 
-    private func tops(for headings: [Heading]) -> [CGFloat] {
-        let key = headings.count &* 31 &+ (string as NSString).length
-        if key != headingTopsKey || headingTops.count != headings.count {
-            headingTops = headings.map { offsetY(forCharacter: $0.lineStart) }
-            headingTopsKey = key
+    private func top(_ heading: Heading) -> CGFloat {
+        let width = textContainer?.containerSize.width ?? bounds.width
+        if layoutWidth != width {
+            invalidateHeadingTops()
+            layoutWidth = width
         }
-        return headingTops
+        if let y = headingTops[heading.lineStart] { return y }
+        let y = offsetY(forCharacter: heading.lineStart)
+        headingTops[heading.lineStart] = y
+        return y
     }
 
-    func invalidateHeadingTops() { headingTopsKey = -1 }
+    func invalidateHeadingTops() { headingTops.removeAll(keepingCapacity: true) }
 
-    /// Where the viewport top sits, expressed against `headings` (same order as the preview's anchors).
+    /// Index -1 is the preamble. With no headings it spans the whole scrollable range.
     func currentSection(headings: [Heading]) -> PreviewView.Section {
-        guard let scroll = enclosingScrollView else { return PreviewView.Section(index: 0, fraction: 0) }
-        let y = scroll.contentView.bounds.origin.y
-        let tops = tops(for: headings)
-        let documentHeight = scroll.documentView?.bounds.height ?? 0
-        guard !tops.isEmpty else {
-            let maxOffset = max(1, documentHeight - scroll.contentView.bounds.height)
-            return PreviewView.Section(index: 0, fraction: Double(min(1, max(0, y / maxOffset))))
+        guard let clip = enclosingScrollView?.contentView else { return .init(index: -1, fraction: 0) }
+        let y = clip.bounds.minY, limit = bounds.height - clip.bounds.height
+        guard y > 0, limit > 0 else { return .init(index: -1, fraction: 0) }
+        if y >= limit - 0.5 { return .init(index: headings.count, fraction: 1) }
+        var low = 0, high = headings.count
+        while low < high {
+            let mid = (low + high) / 2
+            if top(headings[mid]) <= y { low = mid + 1 } else { high = mid }
         }
-        var index = 0
-        while index + 1 < tops.count && tops[index + 1] <= y { index += 1 }
-        let end = index + 1 < tops.count ? tops[index + 1] : documentHeight
-        let span = max(1, end - tops[index])
-        return PreviewView.Section(index: index, fraction: Double(min(1, max(0, (y - tops[index]) / span))))
+        let start = low == 0 ? 0 : top(headings[low - 1])
+        let end = low == headings.count ? limit : top(headings[low])
+        return .init(index: low - 1, fraction: (y - start) / max(1, end - start))
     }
 
     func scrollToSection(_ section: PreviewView.Section, headings: [Heading]) {
-        guard let scroll = enclosingScrollView else { return }
-        let tops = tops(for: headings)
-        let fraction = CGFloat(min(1, max(0, section.fraction)))
-        let documentHeight = scroll.documentView?.bounds.height ?? 0
-        let y: CGFloat
-        if tops.isEmpty {
-            y = fraction * max(0, documentHeight - scroll.contentView.bounds.height)
-        } else {
-            let index = min(max(0, section.index), tops.count - 1)
-            let end = index + 1 < tops.count ? tops[index + 1] : documentHeight
-            y = tops[index] + fraction * max(0, end - tops[index])
-        }
-        scrollToOffset(y)
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let index = max(-1, min(section.index, headings.count))
+        let limit = max(0, bounds.height - clip.bounds.height)
+        guard index < headings.count else { scrollToOffset(limit); return }
+        let start = index < 0 ? 0 : top(headings[index])
+        let end = index + 1 < headings.count ? top(headings[index + 1]) : limit
+        scrollToOffset(start + min(1, max(0, section.fraction)) * max(0, end - start))
     }
 
     // MARK: - Navigation
@@ -320,6 +348,23 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         setSelectedRange(NSRange(location: target, length: 0))
         scrollRangeToVisible(NSRange(location: target, length: min(1, max(0, length - target))))
         window?.makeFirstResponder(self)
+    }
+
+    // MARK: - Empty-document hint
+
+    /// Drawn, never inserted: a real placeholder string would be saved into the file.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty else { return }
+        let hint = L("editor.placeholder") as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: fontSize),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        let origin = textContainerOrigin
+        hint.draw(at: NSPoint(x: origin.x + (textContainer?.lineFragmentPadding ?? 0),
+                              y: origin.y + 2),
+                  withAttributes: attributes)
     }
 
     // MARK: - Images

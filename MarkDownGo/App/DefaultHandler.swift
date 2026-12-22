@@ -35,7 +35,7 @@ enum DefaultHandler {
     /// Which app currently owns Markdown files, for display in Settings.
     static var currentHandlerName: String {
         guard let identifier = currentHandlerIdentifier else {
-            return NSLocalizedString("settings.defaultHandler.none", comment: "")
+            return L("settings.defaultHandler.none")
         }
         if identifier == bundleIdentifier {
             return "MarkDownGo"

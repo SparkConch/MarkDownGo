@@ -11,13 +11,7 @@ public enum PreferenceKey {
     public static let appearance = "mdg.appearance"
     public static let theme = "mdg.theme"
     public static let quickLookMode = "mdg.quickLookMode"
-    /// Read by the QuickLook extension through this suite name (the extension can't see
-    /// UserDefaults.standard of the host app; see SPEC §4 on why no App Group is needed).
-    public static let sharedSuite = "com.sparkconch.MarkDownGo"
-    /// The QuickLook extension's own preference domain. A sandboxed extension reads
-    /// `UserDefaults.standard` → its own domain, and an App Group is unavailable to ad-hoc signed
-    /// builds (it demands a provisioning profile), so the host writes into *this* domain instead.
-    /// The extension then needs no cross-process trickery at all.
+    /// Container holding the extension's read-only settings snapshot.
     public static let extensionDomain = "com.sparkconch.MarkDownGo.quicklook"
 }
 
@@ -26,28 +20,12 @@ public enum AppearanceMode: String, CaseIterable {
     case system
     case light
     case dark
-
-    public var displayName: String {
-        switch self {
-        case .system: return NSLocalizedString("settings.appearance.system", comment: "")
-        case .light: return NSLocalizedString("settings.appearance.light", comment: "")
-        case .dark: return NSLocalizedString("settings.appearance.dark", comment: "")
-        }
-    }
 }
 
 public enum InterfaceLanguage: String, CaseIterable {
     case system
     case english = "en"
     case chinese = "zh-Hans"
-
-    public var displayName: String {
-        switch self {
-        case .system: return NSLocalizedString("settings.language.system", comment: "")
-        case .english: return "English"
-        case .chinese: return "中文"
-        }
-    }
 }
 
 public enum Preferences {
@@ -88,42 +66,22 @@ public enum Preferences {
         InterfaceLanguage(rawValue: UserDefaults.standard.string(forKey: PreferenceKey.language) ?? "") ?? .system
     }
 
-    /// Applies the language override through `AppleLanguages` (read at launch, so a relaunch is
-    /// required). Returns whether a restart is needed to take effect.
-    @discardableResult
-    public static func applyLanguage(_ language: InterfaceLanguage) -> Bool {
-        let current = UserDefaults.standard.stringArray(forKey: "AppleLanguages")?.first
-        switch language {
-        case .system:
+    /// System panels use AppleLanguages on next launch; our own labels update immediately.
+    public static func applyLanguage(_ language: InterfaceLanguage) {
+        if language == .system {
             UserDefaults.standard.removeObject(forKey: "AppleLanguages")
-            return current != nil
-        case .english:
-            UserDefaults.standard.set(["en"], forKey: "AppleLanguages")
-            return current != "en"
-        case .chinese:
-            UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
-            return current != "zh-Hans"
+        } else {
+            UserDefaults.standard.set([language.rawValue], forKey: "AppleLanguages")
         }
     }
 
     public static let didChange = Notification.Name("mdg.preferencesDidChange")
-}
 
-extension Preferences {
-    /// Post after any preference change so live windows can re-apply without polling.
-    public static func notifyChanged() {
-        NotificationCenter.default.post(name: didChange, object: nil)
+    public static func notifyChanged(_ key: String) {
+        NotificationCenter.default.post(name: didChange, object: key)
     }
-}
 
-
-extension Preferences {
-    /// Daemon-side read used by the QuickLook extension. The extension runs in its own process with
-    /// its own UserDefaults domain, so it opens the host app's domain by suite name.
-    /// A sandboxed extension sees only its own container, and an App Group needs a provisioning
-    /// profile (unavailable to ad-hoc builds). So the host writes a small JSON file *inside the
-    /// extension's container* and the extension reads that: same user, no special entitlement,
-    /// and no cfprefsd cache to fight.
+    /// Ad-hoc builds have no App Group. Both processes use the extension's own container.
     public static var extensionConfigURL: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         // Inside the sandbox the home directory *is* the container's Data folder; outside it we
@@ -156,19 +114,11 @@ extension Preferences {
     }
 
     /// Read side, used by the QuickLook extension.
-    public static func extensionConfig() -> [String: String] {
-        guard let url = extensionConfigURL,
-              let data = try? Data(contentsOf: url),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String]
-        else { return [:] }
-        return object
-    }
-
-    public static func extensionTheme() -> Theme {
-        Theme.named(extensionConfig()[PreferenceKey.theme] ?? Theme.fallback.id)
-    }
-
-    public static func extensionQuickLookMode() -> QuickLookMode {
-        QuickLookMode(rawValue: extensionConfig()[PreferenceKey.quickLookMode] ?? "") ?? .rendered
+    public static func extensionSettings() -> (QuickLookMode, Theme) {
+        guard let url = extensionConfigURL, let data = try? Data(contentsOf: url),
+              let values = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return (.rendered, .fallback) }
+        return (QuickLookMode(rawValue: values[PreferenceKey.quickLookMode] ?? "") ?? .rendered,
+                Theme.named(values[PreferenceKey.theme] ?? Theme.fallback.id))
     }
 }

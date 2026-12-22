@@ -7,7 +7,7 @@ import SwiftUI
 struct HomeView: View {
     @State private var recents: [URL] = []
     @State private var hovered: URL?
-    @State private var revision = 0
+    @AppStorage(PreferenceKey.language) private var language = InterfaceLanguage.system.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -37,8 +37,10 @@ struct HomeView: View {
                     .foregroundStyle(Palette.muted.opacity(0.85))
                     .padding(.top, 16)
             } else {
-                VStack(spacing: 1) {
-                    ForEach(recents, id: \.self) { fetchRow($0) }
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(recents, id: \.self) { fetchRow($0) }
+                    }
                 }
                 .padding(.top, 8)
             }
@@ -49,10 +51,9 @@ struct HomeView: View {
         .frame(width: 520, height: 456, alignment: .topLeading)
         .background(Palette.canvas)
         .onAppear(perform: reload)
-        .id(revision)
-        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in
-            revision += 1
-            reload()
+        .id(language)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if (note.object as? NSWindow)?.contentViewController is NSHostingController<HomeView> { reload() }
         }
     }
 
@@ -149,12 +150,16 @@ struct HomeView: View {
     }
 
     private func open(_ url: URL) {
-        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
-        closeLauncher()
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { document, _, error in
+            if document != nil { closeLauncher() }
+            if let error { NSApp.presentError(error) }
+        }
     }
 
+    /// Close the launcher itself. Closing `NSApp.keyWindow` used to close the document that had
+    /// just become key, which made "new file" look like it did nothing.
     private func closeLauncher() {
-        NSApp.keyWindow?.performClose(nil)
+        (NSApp.delegate as? AppDelegate)?.closeHome()
     }
 }
 

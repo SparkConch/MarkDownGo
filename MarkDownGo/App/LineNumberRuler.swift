@@ -4,10 +4,9 @@ import MarkDownGoCore
 /// Line numbers for the source lines the scanner found. Wrapped continuation lines deliberately get
 /// no number: Markdown is edited by source line, not by visual line.
 final class LineNumberRulerView: NSRulerView {
-    private weak var textView: NSTextView?
-    private var lineStarts: [Int] = []
+    private weak var textView: EditorTextView?
 
-    init(textView: NSTextView, scrollView: NSScrollView) {
+    init(textView: EditorTextView, scrollView: NSScrollView) {
         self.textView = textView
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
@@ -15,11 +14,6 @@ final class LineNumberRulerView: NSRulerView {
     }
 
     required init(coder: NSCoder) { fatalError("not used") }
-
-    func update(lineStarts: [Int]) {
-        self.lineStarts = lineStarts
-        needsDisplay = true
-    }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
         NSColor.textBackgroundColor.setFill()
@@ -37,11 +31,12 @@ final class LineNumberRulerView: NSRulerView {
             .foregroundColor: NSColor.tertiaryLabelColor,
         ]
 
-        var index = lineIndex(forCharacter: charRange.location)
-        while index < lineStarts.count {
-            let start = lineStarts[index]
+        let styled = textView.styled
+        var index = styled.lineIndex(forCharacter: charRange.location)
+        while index < styled.lines.count {
+            let start = styled.lines[index].location
             if start >= NSMaxRange(charRange) { break }
-            let glyph = layoutManager.glyphIndexForCharacter(at: min(start, max(0, (textView.string as NSString).length - 1)))
+            let glyph = layoutManager.glyphIndexForCharacter(at: start)
             let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             let y = lineRect.minY + anchor.y + textView.textContainerInset.height
             let number = "\(index + 1)" as NSString
@@ -49,15 +44,5 @@ final class LineNumberRulerView: NSRulerView {
             number.draw(at: NSPoint(x: ruleThickness - size.width - 8, y: y), withAttributes: attributes)
             index += 1
         }
-    }
-
-    private func lineIndex(forCharacter index: Int) -> Int {
-        guard !lineStarts.isEmpty else { return 0 }
-        var low = 0, high = lineStarts.count - 1
-        while low < high {
-            let mid = (low + high + 1) / 2
-            if lineStarts[mid] <= index { low = mid } else { high = mid - 1 }
-        }
-        return low
     }
 }

@@ -45,14 +45,14 @@ make build     # 构建，adhoc 签名
 make test      # 跑单元测试
 make dmg       # 输出 dist/MarkDownGo-<版本>-arm64.dmg
 make run       # 构建并启动
-make icon      # 从 design/logo.svg 重新生成各尺寸图标
+make icon      # 从 design/logo.png 重新生成各尺寸图标
 ```
 
 ### 结构
 
 编辑内核是 `NSTextView`（TextKit 1）。样式由一段行扫描解析器算出来，结果按行分组，光标移动时只重刷受影响的行。预览是 WKWebView，走自定义 `mdg-preview://` 协议从 App 内取资源。渲染交给 cmark-gfm。
 
-图标源文件是 `design/logo.svg`，`make icon` 会渲染 16 到 1024 的全部尺寸。
+图标源文件是 `design/logo.png`，`make icon` 会缩放生成 16 到 1024 的全部尺寸。
 
 ### 许可
 
@@ -99,14 +99,14 @@ make build     # build, ad-hoc signed
 make test      # run unit tests
 make dmg       # write dist/MarkDownGo-<version>-arm64.dmg
 make run       # build and launch
-make icon      # regenerate icon sizes from design/logo.svg
+make icon      # regenerate icon sizes from design/logo.png
 ```
 
 ### How it is put together
 
 The editor is a single `NSTextView` (TextKit 1). A line scanner produces the style tokens, bucketed per line, so a caret move only restyles the lines it touches. The preview is a WKWebView fed over a custom `mdg-preview://` scheme that serves resources from inside the app; rendering is cmark-gfm.
 
-The icon master is `design/logo.svg`; `make icon` renders every size from 16 to 1024.
+The icon master is `design/logo.png`; `make icon` scales it to every size from 16 to 1024.
 
 ### License
 

@@ -10,6 +10,47 @@ final class TextEncodingTests: XCTestCase {
         XCTAssertEqual(String(data: data, encoding: TextEncoding.utf8.cfEncoding), sample)
     }
 
+    func testLiteralReplacementCharacterIsValidUTF8() throws {
+        let literal = "# Text with literal \u{FFFD}\n"
+        let data = Data(literal.utf8)
+
+        let decoded = try TextEncoding.decode(data)
+
+        XCTAssertEqual(decoded.text, literal)
+        XCTAssertEqual(decoded.encoding, .utf8)
+        XCTAssertFalse(decoded.hasBOM)
+        XCTAssertEqual(TextEncoding.detect(data), .utf8)
+        XCTAssertEqual(decoded.encoding.encode(decoded.text), data)
+    }
+
+    func testBOMDecodeRemovesHeaderAndReSaveRestoresExactBytes() throws {
+        let body = sample + "\u{FFFD}😀"
+        let cases: [(TextEncoding, [UInt8])] = [
+            (.utf8, [0xEF, 0xBB, 0xBF]), (.utf16LE, [0xFF, 0xFE]), (.utf16BE, [0xFE, 0xFF]),
+        ]
+        for (encoding, header) in cases {
+            let input = Data(header) + (try XCTUnwrap(body.data(using: encoding.cfEncoding)))
+            let decoded = try TextEncoding.decode(input)
+            XCTAssertEqual(decoded.text, body)
+            XCTAssertEqual(decoded.encoding, encoding)
+            XCTAssertTrue(decoded.hasBOM)
+            XCTAssertEqual(Outline.headings(in: decoded.text).first?.title, "标题")
+            XCTAssertEqual(decoded.encoding.encode(decoded.text, hasBOM: decoded.hasBOM), input)
+            XCTAssertEqual(decoded.encoding.encode(decoded.text + "!", hasBOM: true),
+                           input + (try XCTUnwrap("!".data(using: encoding.cfEncoding))))
+        }
+    }
+
+    func testInvalidAuthoritativeBOMPayloadsAreRejected() {
+        XCTAssertThrowsError(try TextEncoding.decode(Data([0xEF, 0xBB, 0xBF, 0xFF])))
+        XCTAssertThrowsError(try TextEncoding.decode(Data([0xFF, 0xFE, 0x41])))
+        XCTAssertThrowsError(try TextEncoding.decode(Data([0xFE, 0xFF, 0xD8, 0x00])))
+    }
+
+    func testMalformedLegacyFallbackIsRejected() {
+        XCTAssertThrowsError(try TextEncoding.decode(Data([0x81])))
+    }
+
     func testGB18030DetectedAndRoundTrips() {
         let enc = TextEncoding.gb18030
         let data = sample.data(using: enc.cfEncoding)!
@@ -76,6 +117,17 @@ final class TextEncodingTests: XCTestCase {
         let detected = TextEncoding.detect(original)
         let text = String(data: original, encoding: detected.cfEncoding)!
         XCTAssertEqual(detected.encode(text), original)
+    }
+
+    func testStrictLegacyDecodePreservesRoundTrip() throws {
+        let data = sample.data(using: TextEncoding.gb18030.cfEncoding)!
+
+        let decoded = try TextEncoding.decode(data)
+
+        XCTAssertEqual(decoded.encoding, .gb18030)
+        XCTAssertEqual(decoded.text, sample)
+        XCTAssertFalse(decoded.hasBOM)
+        XCTAssertEqual(decoded.encoding.encode(decoded.text), data)
     }
 
     func testEmptyDataIsUTF8() {

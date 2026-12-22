@@ -6,9 +6,8 @@ import MarkDownGoCore
 /// taken when the file was read.
 final class Document: NSDocument {
     var text = ""
-    private var openedText: String?
-    /// Encoding the file was read with; saving keeps it when the text still round-trips.
-    private(set) var encoding: TextEncoding = .utf8
+    private var opened: (text: String, encoding: TextEncoding, hasBOM: Bool)?
+    private var encoding: TextEncoding = .utf8
 
     override class var autosavesInPlace: Bool { true }
 
@@ -19,15 +18,22 @@ final class Document: NSDocument {
     override func data(ofType typeName: String) throws -> Data {
         // Keep the file's original encoding when the content still fits it; fall back to UTF-8
         // (never lossy) when the user added characters the legacy encoding cannot represent.
-        if let data = encoding.encode(text) { return data }
+        if let data = encoding.encode(text, hasBOM: opened?.hasBOM == true) { return data }
         encoding = .utf8
         return Data(text.utf8)
     }
 
     override func read(from data: Data, ofType typeName: String) throws {
-        encoding = TextEncoding.detect(data)
-        text = String(data: data, encoding: encoding.cfEncoding) ?? String(decoding: data, as: UTF8.self)
-        openedText = text
+        let decoded = try TextEncoding.decode(data)
+        opened = decoded
+        restore(decoded)
+    }
+
+    private func restore(_ snapshot: (text: String, encoding: TextEncoding, hasBOM: Bool)) {
+        undoManager?.removeAllActions()
+        text = snapshot.text
+        encoding = snapshot.encoding
+        (windowControllers.first as? DocumentWindowController)?.editor.replaceText(text)
     }
 
     /// The file changed outside the editor (Finder edit, git checkout, sync). With autosave-in-place
@@ -35,18 +41,17 @@ final class Document: NSDocument {
     /// its in-memory text (the user's typing wins over a race we cannot merge).
     override func presentedItemDidChange() {
         super.presentedItemDidChange()
-        let diskDate = (try? FileManager.default.attributesOfItem(atPath: fileURL?.path ?? ""))?[.modificationDate] as? Date
+        guard let url = fileURL else { return }
+        let diskDate = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
         switch FileChangePolicy.resolve(
             currentModificationDate: fileModificationDate,
             diskModificationDate: diskDate,
             hasUnsavedEdits: isDocumentEdited
         ) {
         case .reload:
-            guard let url = fileURL, let data = try? Data(contentsOf: url) else { return }
-            encoding = TextEncoding.detect(data)
-            text = String(data: data, encoding: encoding.cfEncoding) ?? String(decoding: data, as: UTF8.self)
-            openedText = text
-            (windowControllers.first as? DocumentWindowController)?.editor.replaceText(text)
+            guard let data = try? Data(contentsOf: url),
+                  (try? read(from: data, ofType: fileType ?? "")) != nil else { return }
+            fileModificationDate = diskDate
             updateChangeCount(.changeCleared)
         case .keepLocalEdits, .ignore:
             break
@@ -59,12 +64,8 @@ final class Document: NSDocument {
     }
 
     @objc func revertToOpenedState(_ sender: Any?) {
-        guard let openedText else {
-            NSSound.beep()
-            return
-        }
-        text = openedText
-        (windowControllers.first as? DocumentWindowController)?.editor.replaceText(openedText)
+        guard let opened else { NSSound.beep(); return }
+        restore(opened)
         updateChangeCount(.changeDone)
     }
 }

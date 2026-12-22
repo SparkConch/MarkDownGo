@@ -45,14 +45,19 @@
 "settings.imageMode.directory" = "Save to images/ folder";
 "settings.imageMode.base64" = "Inline base64";
 "settings.language" = "Interface Language";
-"settings.restart.title" = "Language changes apply after relaunch";
-"settings.restart.body" = "Restart MarkDownGo to switch the interface language.";
+"theme.xuan" = "Xuan Paper";
+"theme.xuan.summary" = "Warm ivory paper with black serif headings";
+"theme.zhu" = "Vermilion";
+"theme.zhu.summary" = "Rice paper with vermilion accents";
+"theme.ye" = "Night Reading";
+"theme.ye.summary" = "Soft ivory text on deep charcoal";
 
 "home.open" = "Open File";
 "home.new" = "New File";
 "home.recent" = "Recent";
 "home.recent.empty" = "No files opened yet";
 "home.recent.remove" = "Remove from Recent";
+"editor.placeholder" = "Start typing…";
 
 "settings.appearance" = "Appearance";
 "settings.appearance.system" = "System";

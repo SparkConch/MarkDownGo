@@ -1,4 +1,5 @@
 import XCTest
+import MarkDownGoCore
 
 /// Contracts about what we ship, checked against the source tree itself (the test target has no app
 /// host, and the source tree *is* the contract input). Any violation fails CI before it ships.
@@ -32,19 +33,35 @@ final class PublishContractTests: XCTestCase {
     }
 
     func testKatexFontsAreBundled() throws {
-        let fontsDir = repoRoot.appendingPathComponent("MarkDownGo/Resources/preview/vendor/katex/fonts")
-        let fonts = try FileManager.default.contentsOfDirectory(atPath: fontsDir.path)
-        let woff2 = fonts.filter { $0.hasSuffix(".woff2") }
-        XCTAssertGreaterThanOrEqual(woff2.count, 16, "KaTeX renders broken glyphs without its fonts")
+        let base = try XCTUnwrap(Theme.resources.resourceURL?.appendingPathComponent("preview/vendor/katex"))
+        let css = try String(contentsOf: base.appendingPathComponent("katex.min.css"), encoding: .utf8)
+        let regex = try NSRegularExpression(pattern: #"fonts/[\w-]+\.woff2"#)
+        let fonts = regex.matches(in: css, range: NSRange(location: 0, length: css.utf16.count))
+        XCTAssertFalse(fonts.isEmpty)
+        for match in fonts {
+            let file = (css as NSString).substring(with: match.range)
+            XCTAssertTrue(try base.appendingPathComponent(file).checkResourceIsReachable(), file)
+        }
+    }
+
+    func testSharedShellLoadsBundledAssets() throws {
+        let shell = try read("MarkDownGo/App/PreviewScheme.swift")
+        let base = try XCTUnwrap(Theme.resources.resourceURL?.appendingPathComponent("preview"))
+        for file in ["vendor/katex/auto-render.min.js", "vendor/katex/katex.min.js", "vendor/mermaid/mermaid.min.js"] {
+            XCTAssertTrue(shell.contains(file))
+            XCTAssertTrue(try base.appendingPathComponent(file).checkResourceIsReachable())
+        }
+        for theme in Theme.all { XCTAssertTrue(theme.css().contains(theme.paperHex)) }
+        XCTAssertTrue(shell.contains("default-src 'none'"))
+        XCTAssertTrue(shell.contains("script-src 'nonce-"))
     }
 
     func testRenderedTablesAreContainedAndScrollableInBothPreviews() throws {
         let css = try read("MarkDownGo/Resources/Themes/layout.css")
         XCTAssertTrue(css.contains(".table-scroll { max-width: 100%; overflow-x: auto;"))
         XCTAssertTrue(css.contains(".table-scroll table { border-collapse: collapse; width: max-content; min-width: 100%;"))
-        for path in ["MarkDownGo/App/PreviewScheme.swift", "MarkDownGo/QuickLook/PreviewProvider.swift"] {
-            XCTAssertTrue(try read(path).contains("function wrapTables(root)"), "\(path) must wrap wide tables")
-        }
+        XCTAssertTrue(try read("MarkDownGo/App/PreviewScheme.swift").contains("function wrapTables(root)"))
+        XCTAssertTrue(try read("MarkDownGo/QuickLook/PreviewProvider.swift").contains("PreviewScheme.shell("))
     }
 
     func testPreviewShellHasNoExternalReferences() throws {

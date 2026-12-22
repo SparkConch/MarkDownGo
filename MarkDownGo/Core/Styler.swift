@@ -2,7 +2,7 @@ import Foundation
 
 /// What a run of source text means. The editor turns these into attributes; in WYSIWYG mode every
 /// `isMarker` kind is hidden outside the line holding the caret (SPEC Q24).
-public enum StyleKind: Equatable {
+public enum StyleKind: Hashable {
     case frontMatter
     case horizontalRule
     case headingMark(Int)
@@ -35,7 +35,7 @@ public enum StyleKind: Equatable {
 }
 
 public struct StyleToken: Equatable {
-    public let range: NSRange
+    public fileprivate(set) var range: NSRange
     public let kind: StyleKind
 }
 
@@ -43,9 +43,9 @@ public struct StyleToken: Equatable {
 /// of the whole document.
 public struct StyledText {
     /// One entry per line, terminators excluded.
-    public let lines: [NSRange]
+    public fileprivate(set) var lines: [NSRange]
     /// Parallel to `lines`.
-    public let tokens: [[StyleToken]]
+    public fileprivate(set) var tokens: [[StyleToken]]
 
     public init(lines: [NSRange], tokens: [[StyleToken]]) {
         self.lines = lines
@@ -65,7 +65,13 @@ public struct StyledText {
         return low
     }
 
-    public func lineIndex(forLineAtCharacter index: Int) -> Int { lineIndex(forCharacter: index) }
+    fileprivate mutating func shift(from first: Int, by delta: Int) {
+        guard delta != 0 else { return }
+        for index in first..<lines.count {
+            lines[index].location += delta
+            for j in tokens[index].indices { tokens[index][j].range.location += delta }
+        }
+    }
 }
 
 /// Line-oriented Markdown scanner. It is deliberately not an AST: styling only needs the block a
@@ -94,7 +100,7 @@ public enum Styler {
             }
 
             if let marker = fence {
-                if content.trimmingCharacters(in: .whitespaces).hasPrefix(marker) {
+                if let closer = fenceMarker(content, closing: true), closer.hasPrefix(marker) {
                     append(&tokens, i, range, .fenceMark)
                     fence = nil
                 } else {
@@ -164,6 +170,54 @@ public enum Styler {
         return StyledText(lines: source.map(\.range), tokens: tokens)
     }
 
+    /// TextKit reports the replacement range in the new text. Rescan whole affected lines only
+    /// when their block state is independent of both neighbours; otherwise request a full pass.
+    public static func update(_ styled: inout StyledText, in text: NSString,
+                              editedRange: NSRange, delta: Int) -> Range<Int>? {
+        guard !styled.lines.isEmpty, editedRange.length >= delta,
+              NSMaxRange(editedRange) <= text.length else { return nil }
+        let first = styled.lineIndex(forCharacter: editedRange.location)
+        let last = styled.lineIndex(forCharacter: NSMaxRange(editedRange) - delta)
+        let start = styled.lines[first].location
+        let end = last + 1 < styled.lines.count ? styled.lines[last + 1].location + delta : text.length
+        guard start <= end, end <= text.length,
+              text.lineRange(for: NSRange(location: start, length: 0)).location == start,
+              end == text.length || text.lineRange(for: NSRange(location: end, length: 0)).location == end
+        else { return nil }
+
+        // Blank lines carry no tokens even inside a fenced block. Find their preceding context.
+        var context = first
+        while context > 0 && styled.lines[context].length == 0 { context -= 1 }
+        for i in context...last {
+            switch styled.tokens[i].first?.kind {
+            case .fenceMark, .codeBlock, .frontMatter: return nil
+            case .headingMark where styled.tokens[i].count == 1: return nil // Setext underline
+            default: break
+            }
+        }
+        let fragment = text.substring(with: NSRange(location: start, length: end - start))
+        let local = fragment as NSString
+        let firstLine = local.substring(with: local.lineRange(for: NSRange(location: 0, length: 0)))
+        if isUnderline(firstLine) || fragment.contains("---") || fragment.contains("...") { return nil }
+        if last + 1 < styled.lines.count {
+            let next = NSRange(location: end, length: styled.lines[last + 1].length)
+            if isUnderline(text.substring(with: next)) { return nil }
+        }
+        var part = style(fragment)
+        if part.tokens.contains(where: { $0.first?.kind == .fenceMark }) { return nil }
+        part.shift(from: 0, by: start)
+        styled.lines.replaceSubrange(first...last, with: part.lines)
+        styled.tokens.replaceSubrange(first...last, with: part.tokens)
+        let changed = first..<(first + part.lines.count)
+        styled.shift(from: changed.upperBound, by: delta)
+        return changed
+    }
+
+    private static func isUnderline(_ line: String) -> Bool {
+        let content = line.trimmingCharacters(in: .newlines)
+        return setext.firstMatch(in: content, range: NSRange(location: 0, length: content.utf16.count)) != nil
+    }
+
     // MARK: - Lines
 
     private struct SourceLine {
@@ -202,13 +256,17 @@ public enum Styler {
     private static let list = try! NSRegularExpression(pattern: "^([-*+]|\\d{1,9}[.)])([ \\t]+)")
     private static let task = try! NSRegularExpression(pattern: "^\\[[ xX]\\][ \\t]+")
 
-    private static func fenceMarker(_ content: String) -> String? {
-        let trimmed = content.drop(while: { $0 == " " })
-        guard content.count - trimmed.count <= 3 else { return nil }
-        for character in ["`", "~"] where trimmed.hasPrefix(String(repeating: character, count: 3)) {
-            return String(trimmed.prefix(while: { $0 == Character(character) }))
-        }
-        return nil
+    private static func fenceMarker(_ content: String, closing: Bool = false) -> String? {
+        let indent = content.prefix(4).prefix(while: { $0 == " " }).count
+        guard indent < 4 else { return nil }
+        let trimmed = content.dropFirst(indent)
+        guard let mark = trimmed.first, mark == "`" || mark == "~" else { return nil }
+        let run = trimmed.prefix(while: { $0 == mark })
+        guard run.count >= 3 else { return nil }
+        let tail = trimmed[run.endIndex...]
+        if closing && !tail.allSatisfy({ $0 == " " || $0 == "\t" }) { return nil }
+        if mark == "`" && tail.contains(mark) { return nil }
+        return String(run)
     }
 
     private static func atxHeading(_ content: String) -> (level: Int, mark: NSRange, text: NSRange)? {
@@ -221,10 +279,10 @@ public enum Styler {
     /// Setext headings need the following line, and only apply when the text line is not itself a
     /// block starter (`#`, `>`, list, table pipe, indented code).
     private static func setextLevel(_ content: String, next: String) -> Int? {
-        let trimmed = content.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, content.count - trimmed.count <= 3 else { return nil }
-        guard !["#", ">", "-", "*", "+", "|", "`", "~"].contains(where: { trimmed.hasPrefix($0) }) else { return nil }
-        guard let match = setext.firstMatch(in: next, range: NSRange(location: 0, length: (next as NSString).length)) else { return nil }
+        guard let match = setext.firstMatch(in: next, range: NSRange(location: 0, length: next.utf16.count)) else { return nil }
+        let trimmed = content.drop(while: { $0 == " " })
+        guard let first = trimmed.first, !"#>-*+|`~\t".contains(first),
+              content.prefix(4) != "    ", listPrefix(String(trimmed)) == nil else { return nil }
         return (next as NSString).substring(with: match.range(at: 1)).hasPrefix("=") ? 1 : 2
     }
 

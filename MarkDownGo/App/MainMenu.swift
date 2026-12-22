@@ -65,7 +65,7 @@ enum MainMenu {
 
     private static func editMenu() -> NSMenuItem {
         let (root, menu) = submenu("menu.edit")
-        menu.addItem(item("menu.undo", Selector(("undo:")))) 
+        menu.addItem(item("menu.undo", Selector(("undo:")), "z"))
         menu.addItem(item("menu.redo", Selector(("redo:")), "z", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("menu.cut", #selector(NSText.cut(_:)), "x"))

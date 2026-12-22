@@ -11,14 +11,22 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
     private(set) var mode: Mode = .split
     private let document: Document
     private let editorView = EditorTextView()
+    /// The text view, for callers that need to hand it keyboard focus.
+    var sourceView: NSTextView { editorView }
     private(set) var preview: PreviewView!
     private let outline = OutlineViewController()
     private let scrollView = NSScrollView()
-    private var lastEditorScrollAt = Date.distantPast
-    private var lastPreviewScrollAt = Date.distantPast
+    private var applyingSection = false
     private var previewItem: NSSplitViewItem?
     private var positioned = false
+    private var lastSection: PreviewView.Section?
+    private var viewport = NSSize.zero
+    private var previewSize = NSSize.zero
+    private var resizeTimer: Timer?
+    private var editorShare = Layout.editorShare
+    #if DEBUG
     private var probeScheduled = false
+    #endif
 
     init(document: Document) {
         self.document = document
@@ -30,19 +38,18 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
     override func viewDidLoad() {
         super.viewDidLoad()
         preview = PreviewPool.shared.take()
-        editorView.setMarkdown(document.text)
-        preview.update(markdown: document.text)
-        reloadOutline()
+        preview.applyTheme()
 
         editorView.onChange = { [weak self] text in
             self?.document.editorDidChange(text)
-            self?.scheduleRefresh(text)
+            self?.scheduleRefresh()
         }
         editorView.documentURLProvider = { [weak self] in self?.document.fileURL }
         outline.onSelect = { [weak self] lineStart in
             self?.editorView.jump(toLineStart: lineStart)
         }
 
+        scrollView.hasHorizontalScroller = !Preferences.softWrap
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.documentView = editorView
@@ -51,6 +58,7 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = Preferences.lineNumbers
         editorView.ruler = ruler
+        replaceText(document.text)
 
         // Scroll binding: editor drives the preview, the preview drives the editor back.
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -59,9 +67,10 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
             name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
         preview.onScroll = { [weak self] section in
-            guard let self, self.mode == .split else { return }
-            guard Date().timeIntervalSince(self.lastEditorScrollAt) > Layout.scrollGuard else { return }
-            self.lastPreviewScrollAt = Date()
+            guard let self, self.mode == .split, self.resizeTimer == nil, self.debounce == nil else { return }
+            self.applyingSection = true
+            defer { self.applyingSection = false }
+            self.lastSection = section
             self.editorView.scrollToSection(section, headings: self.headings)
         }
 
@@ -87,7 +96,10 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
         addSplitViewItem(previewPane)
         previewItem = previewPane
 
-        setMode(.split, animated: false)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(panesResized),
+            name: NSSplitView.didResizeSubviewsNotification, object: splitView
+        )
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(preferencesChanged(_:)),
@@ -99,6 +111,7 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        #if DEBUG
         if ProcessInfo.processInfo.environment["MDG_SMOKE"] == "layout", !probeScheduled, view.bounds.width > 100 {
             probeScheduled = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -110,6 +123,7 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
                 FileHandle.standardError.write(Data(out.utf8))
             }
         }
+        #endif
         if !positioned, view.bounds.width > 700 {
             positioned = true
             let width = view.bounds.width
@@ -117,13 +131,16 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
             splitView.setPosition(Layout.outlineWidth, ofDividerAt: 0)
             splitView.setPosition(Layout.outlineWidth + (width - Layout.outlineWidth) * Layout.editorShare, ofDividerAt: 1)
         }
+        if positioned { panesResized() }
     }
 
     /// Document-driven replacement (revert / undo snapshots): swap the text, restyle everything.
     func replaceText(_ text: String) {
+        debounce?.invalidate()
+        debounce = nil
+        lastSection = nil
         editorView.setMarkdown(text)
-        preview.update(markdown: text)
-        reloadOutline()
+        refresh()
     }
 
     // MARK: - Modes
@@ -136,68 +153,108 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
         setMode(Mode(rawValue: sender.selectedSegment) ?? .split)
     }
 
-    func setMode(_ newMode: Mode, animated: Bool = true) {
-        let widthChanged = (mode == .split) != (newMode == .split)
+    func setMode(_ newMode: Mode) {
+        guard mode != newMode else { return }
+        if mode == .split {
+            let available = splitView.bounds.width - splitView.arrangedSubviews[1].frame.minX
+            if available > 0 { editorShare = scrollView.frame.width / available }
+        }
         mode = newMode
+        lastSection = nil
+        resizeTimer?.invalidate()
+        resizeTimer = nil
         editorView.wysiwyg = (newMode == .wysiwyg)
         // `isCollapsed` and a synchronous `setPosition` both re-lay out every pane (~0.5 s on long
         // documents). Hide the preview and move the divider on the next turn instead, so the switch
         // paints immediately and the reflow happens after it.
         let showPreview = (newMode == .split)
         preview.isHidden = !showPreview
-        previewItem?.maximumThickness = showPreview ? .greatestFiniteMagnitude : 0
+        // NSSplitViewItem's default maximum; `.greatestFiniteMagnitude` exceeds the constraint
+        // constant limit and AppKit logs a substitution warning.
+        previewItem?.maximumThickness = showPreview ? NSSplitViewItem.unspecifiedDimension : 0
         previewItem?.minimumThickness = showPreview ? Layout.previewMinThickness : 0
-        // Moving the divider is the expensive part (~0.5 s: it re-lays out every pane). Do it after
-        // the switch has been painted so the mode change itself feels immediate.
-        let target = showPreview
-            ? Layout.outlineWidth + (view.bounds.width - Layout.outlineWidth) * Layout.editorShare
-            : view.bounds.width
+        if showPreview && previewDirty { refresh() }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.mode == newMode, self.positioned else { return }
+            let start = self.splitView.arrangedSubviews[1].frame.minX, width = self.splitView.bounds.width
+            let target = showPreview ? start + (width - start) * self.editorShare : width
             self.splitView.setPosition(target, ofDividerAt: 1)
+            self.panesResized()
         }
-        // Heading offsets only move when the editor's width moves; recomputing them lays out the
-        // whole document, so keep the cache across source↔WYSIWYG switches.
-        if widthChanged { editorView.invalidateHeadingTops() }
         modeDidChange?(newMode)
     }
 
     // MARK: - Live refresh
 
-    private func scheduleRefresh(_ text: String) {
-        debounce?.invalidate()
-        debounce = Timer.scheduledTimer(withTimeInterval: Layout.previewDebounce, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.preview.update(markdown: text)
-            self.reloadOutline()
-        }
-    }
     private var debounce: Timer?
-
-    /// Heading list shared by the outline and the scroll mapping; recomputed only when text changes.
+    private var previewDirty = false
     private var headings: [Heading] = []
 
-    private func reloadOutline() {
-        headings = Outline.headings(in: editorView.string, styled: editorView.styled)
-        editorView.invalidateHeadingTops()
-        outline.reload(headings)
+    private func scheduleRefresh() {
+        lastSection = nil
+        debounce?.invalidate()
+        debounce = Timer.scheduledTimer(withTimeInterval: Layout.previewDebounce, repeats: false) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    private func refresh() {
+        debounce?.invalidate()
+        debounce = nil
+        let text = editorView.string
+        let updated = Outline.headings(in: text, styled: editorView.styled)
+        if headings != updated {
+            headings = updated
+            editorView.invalidateHeadingTops()
+            outline.reload(headings)
+        }
+        previewDirty = mode != .split
+        if !previewDirty {
+            preview.update(markdown: text) { [weak document] in document?.fileURL }
+        }
     }
 
     @objc private func preferencesChanged(_ note: Notification) {
-        editorView.applyPreferences()
-        preview.applyTheme()
-        for case let scroll as NSScrollView in view.subviewsRecursive() where scroll.documentView === editorView {
-            scroll.rulersVisible = Preferences.lineNumbers
+        switch note.object as? String {
+        case PreferenceKey.theme: preview.applyTheme()
+        case PreferenceKey.lineNumbers: scrollView.rulersVisible = Preferences.lineNumbers
+        case PreferenceKey.fontSize, PreferenceKey.softWrap: editorView.applyPreferences()
+        case PreferenceKey.language: editorView.needsDisplay = true
+        default: return
         }
     }
 
     // MARK: - Scroll binding
 
+    /// Keep the same section across a reflow. During a drag the clip view also reports bounds
+    /// changes as if they were user scrolls; wait for both panes to settle before mapping it.
+    @objc private func panesResized() {
+        guard positioned, mode == .split,
+              viewport != scrollView.frame.size || previewSize != preview.frame.size else { return }
+        viewport = scrollView.frame.size
+        previewSize = preview.frame.size
+        resizeTimer?.invalidate()
+        resizeTimer = Timer.scheduledTimer(withTimeInterval: Layout.resizeDebounce, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.resizeTimer = nil
+            guard self.mode == .split, self.debounce == nil else { return }
+            self.editorView.invalidateHeadingTops()
+            let position = self.lastSection ?? self.editorView.currentSection(headings: self.headings)
+            self.applyingSection = true
+            defer { self.applyingSection = false }
+            if self.lastSection != nil { self.editorView.scrollToSection(position, headings: self.headings) }
+            if position.index >= 0 || position.fraction > 0 { self.lastSection = position }
+            self.preview.scrollToSection(position)
+        }
+    }
+
     @objc private func editorDidScroll(_ note: Notification) {
         guard mode == .split else { return }
-        guard Date().timeIntervalSince(lastPreviewScrollAt) > Layout.scrollGuard else { return }
-        lastEditorScrollAt = Date()
-        preview.scrollToSection(editorView.currentSection(headings: headings))
+        if viewport != scrollView.frame.size { panesResized() }
+        guard !applyingSection, resizeTimer == nil, debounce == nil else { return }
+        let section = editorView.currentSection(headings: headings)
+        lastSection = section
+        preview.scrollToSection(section)
     }
 
     #if DEBUG
@@ -216,52 +273,32 @@ final class EditorViewController: NSSplitViewController, NSMenuItemValidation {
         }
     }
 
-    /// MDG_SMOKE=align: measure heading alignment across the panes and mode-switch cost.
-    /// Ratio-only syncing looks fine on uniform prose and drifts badly once a long code block
-    /// makes the two panes' heights disagree, so assert on the heading, not on the ratio.
+    /// Exercise real divider reflow, not just a mode switch's synchronous setup cost.
     func debugAlignSmoke() {
         func report(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
-        let headings = Outline.headings(in: editorView.string, styled: editorView.styled)
         guard let targetIndex = headings.firstIndex(where: { $0.title == "对齐目标" }) else {
             report("SMOKE align missing target"); return
         }
-        let anchor = targetIndex + 1
-        func editorY() -> CGFloat {
-            guard let manager = editorView.layoutManager else { return 0 }
-            let location = headings[targetIndex].lineStart
-            manager.ensureLayout(forCharacterRange: NSRange(location: location, length: 1))
-            let glyph = manager.glyphIndexForCharacter(at: location)
-            return editorView.textContainerOrigin.y
-                + manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-        }
-        func measure(_ attempt: Int) {
-            self.preview.scrollToRatio(0)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                self.editorView.scrollToOffset(editorY())
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    self.preview.debugHeadingOffset(anchor) { offset in
-                        if offset.isNaN, attempt < 8 {
-                            measure(attempt + 1)
-                            return
-                        }
-                        report("SMOKE align editor→preview heading offset=\(String(format: "%.0f", offset))pt")
-                        for (from, to) in [(Mode.split, Mode.source), (.source, .split), (.source, .wysiwyg), (.wysiwyg, .split)] {
-                            var samples: [Double] = []
-                            for _ in 0..<3 {
-                                self.setMode(from, animated: false)
-                                self.view.layoutSubtreeIfNeeded()
-                                let start = ProcessInfo.processInfo.systemUptime
-                                self.setMode(to, animated: false)
-                                self.view.layoutSubtreeIfNeeded()
-                                samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                            }
-                            report("SMOKE mode \(from)→\(to) median=\(String(format: "%.1f", samples.sorted()[1]))ms")
-                        }
-                    }
+        let location = headings[targetIndex].lineStart
+        func measure(_ tag: String, next: (() -> Void)? = nil) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.preview.debugHeadingOffset(targetIndex + 1) { right in
+                    let left = self.editorView.offsetY(forCharacter: location) - self.scrollView.contentView.bounds.minY
+                    let drift = abs(left - right)
+                    let status = drift < 2 && abs(left) < 2 ? "ok" : "failed"
+                    report("SMOKE align \(tag) \(status) left=\(left) right=\(right) drift=\(drift)pt")
+                    next?()
                 }
             }
         }
-        measure(0)
+        editorView.scrollToOffset(editorView.offsetY(forCharacter: location))
+        measure("initial") {
+            self.splitView.setPosition(self.splitView.arrangedSubviews[1].frame.minX + 340, ofDividerAt: 1)
+            measure("narrow") {
+                self.splitView.setPosition(self.view.bounds.width - 300, ofDividerAt: 1)
+                measure("wide")
+            }
+        }
     }
     #endif
 
@@ -289,10 +326,4 @@ final class StaticViewController: NSViewController {
         self.view = view
     }
     required init?(coder: NSCoder) { fatalError("not used") }
-}
-
-extension NSView {
-    func subviewsRecursive() -> [NSView] {
-        subviews + subviews.flatMap { $0.subviewsRecursive() }
-    }
 }

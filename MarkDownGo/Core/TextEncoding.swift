@@ -1,19 +1,8 @@
 import Foundation
 
 /// Text file encoding detection and round-trip-safe persistence.
-///
-/// Priority order matters: strict UTF-8 first (most files, and ASCII is a prefix of it), then a BOM
-/// sniff for UTF-16, then the multi-byte candidates, and a lossless-by-construction single-byte
-/// fallback last.
-///
-
-/// Known limitation, verified empirically: byte legality cannot separate GB18030, Big5, Shift-JIS
-/// and EUC from each other — each reads the others' bytes without substitution characters. The
-/// order below deliberately biases towards GB18030 (this project's primary audience). A
-/// Traditional-Chinese or Japanese legacy file may therefore be *labelled* GB18030; that is
-/// display-only: the bytes decode losslessly, and saving re-encodes to the identical byte sequence,
-/// so no data is lost. Explicit per-file encoding choice belongs to a future open-panel iteration
-/// — MarkEdit ships 13 encodings with a picker for exactly this reason.
+/// A BOM is authoritative. Otherwise prefer strict UTF-8, then legacy encodings that reproduce
+/// the original bytes. Some CJK encodings are ambiguous; prefer GB18030 in those cases.
 public enum TextEncoding: Equatable {
     case utf8
     case utf16LE
@@ -27,7 +16,7 @@ public enum TextEncoding: Equatable {
 
     /// Ordered probe list. GB18030 before Big5/Shift-JIS: it is a superset of ASCII with a dense
     /// two-byte space, and misreading a Chinese file as Big5 is the worse failure.
-    public static let detectionOrder: [TextEncoding] = [.utf8, .utf16LE, .utf16BE, .gb18030, .big5, .shiftJIS, .eucJP, .eucKR, .windows1252]
+    public static let detectionOrder: [TextEncoding] = [.utf8, .gb18030, .big5, .shiftJIS, .eucJP, .eucKR, .windows1252]
 
     public var cfEncoding: String.Encoding {
         switch self {
@@ -50,55 +39,56 @@ public enum TextEncoding: Equatable {
         return String.Encoding(rawValue: UInt(CFStringConvertEncodingToNSStringEncoding(cf)))
     }
 
-    public var displayName: String {
+    private var bom: [UInt8] {
         switch self {
-        case .utf8: return "UTF-8"
-        case .utf16LE: return "UTF-16 LE"
-        case .utf16BE: return "UTF-16 BE"
-        case .gb18030: return "GB18030"
-        case .big5: return "Big5"
-        case .shiftJIS: return "Shift-JIS"
-        case .eucJP: return "EUC-JP"
-        case .eucKR: return "EUC-KR"
-        case .windows1252: return "Windows-1252"
+        case .utf8: return [0xEF, 0xBB, 0xBF]
+        case .utf16LE: return [0xFF, 0xFE]
+        case .utf16BE: return [0xFE, 0xFF]
+        default: return []
         }
     }
 
-    /// Detect the encoding of `data`. Always succeeds — windows1252 cannot fail to decode.
-    public static func detect(_ data: Data) -> TextEncoding {
-        guard !data.isEmpty else { return .utf8 }
-
-        // BOMs are authoritative when present.
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return .utf8 }
-        if data.starts(with: [0xFF, 0xFE]) { return .utf16LE }
-        if data.starts(with: [0xFE, 0xFF]) { return .utf16BE }
-
-        for candidate in detectionOrder where candidate != .utf16LE && candidate != .utf16BE {
-            if data.roundTrips(with: candidate) { return candidate }
+    /// Strictly decode a file, removing an authoritative BOM from the returned body while retaining
+    /// its metadata for a byte-faithful save. Invalid input is never made editable through replacement.
+    public static func decode(_ data: Data) throws -> (text: String, encoding: TextEncoding, hasBOM: Bool) {
+        for encoding in [TextEncoding.utf8, .utf16LE, .utf16BE] where data.starts(with: encoding.bom) {
+            let body = data.dropFirst(encoding.bom.count)
+            // Foundation can silently truncate an odd final UTF-16 byte. Compare the bytes,
+            // not the presence of U+FFFD, which can itself be legitimate document text.
+            guard let text = String(data: body, encoding: encoding.cfEncoding),
+                  encoding == .utf8 || text.data(using: encoding.cfEncoding) == body else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
+            return (text, encoding, true)
         }
-        return .windows1252
+        for encoding in detectionOrder {
+            guard let text = String(data: data, encoding: encoding.cfEncoding) else { continue }
+            if encoding == .utf8 { return (text, encoding, false) }
+            if encoding == .windows1252 && data.contains(where: { [0x81, 0x8D, 0x8F, 0x90, 0x9D].contains($0) }) {
+                continue
+            }
+            if text.data(using: encoding.cfEncoding) == data { return (text, encoding, false) }
+        }
+        throw CocoaError(.fileReadInapplicableStringEncoding)
+    }
+
+    /// Detect the encoding of `data` for legacy callers that only need a label. Use `decode(_:)`
+    /// when content is going to be opened; it rejects malformed input instead of choosing a fallback.
+    public static func detect(_ data: Data) -> TextEncoding {
+        (try? decode(data).encoding) ?? .windows1252
     }
 
     /// Encode `text` losslessly in this encoding, or nil when the text contains characters it
     /// cannot represent (callers fall back to UTF-8).
-    public func encode(_ text: String) -> Data? {
-        let data = text.data(using: cfEncoding, allowLossyConversion: false)
-        guard let data else { return nil }
-        // Some legacy encodings map unknown bytes to U+FFFD instead of failing; re-decode and
-        // compare so "lossy success" is still reported as unrepresentable.
-        guard String(data: data, encoding: cfEncoding) == text else { return nil }
-        return data
-    }
-}
-
-extension Data {
-    /// A candidate wins only if decoding produces no substitution characters *and* re-encoding
-    /// reproduces the exact bytes. Wrong-encoding readings of CJK text decode "successfully" but
-    /// re-encode differently, which is what separates them.
-    fileprivate func roundTrips(with encoding: TextEncoding) -> Bool {
-        guard let text = String(data: self, encoding: encoding.cfEncoding),
-              !text.contains("\u{FFFD}") else { return false }
-        guard let reencoded = text.data(using: encoding.cfEncoding) else { return false }
-        return reencoded == self
+    public func encode(_ text: String, hasBOM: Bool = false) -> Data? {
+        let body: Data
+        if self == .utf8 {
+            body = Data(text.utf8)
+        } else {
+            guard let data = text.data(using: cfEncoding, allowLossyConversion: false),
+                  String(data: data, encoding: cfEncoding)?.utf8.elementsEqual(text.utf8) == true else { return nil }
+            body = data
+        }
+        return hasBOM ? Data(bom) + body : body
     }
 }

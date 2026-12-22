@@ -20,13 +20,8 @@ enum Layout {
     /// renders to ~4/s on long documents.
     static let previewDebounce: TimeInterval = 0.25
 
-    /// Scroll-binding loop guard: ignore programmatic echoes for this long after we drive the
-    /// other pane. One round trip (scroll event → message → layout) stays well under it.
-    static let scrollGuard: TimeInterval = 0.15
-
-    /// Preview-side reporting suppression, slightly above `scrollGuard` so the echo dies before
-    /// the guard window closes.
-    static let scrollSuppressMS: Int = 180
+    /// Coalesce divider notifications until TextKit and WebKit have both reflowed.
+    static let resizeDebounce: TimeInterval = 0.06
 
     /// How long the launcher waits before appearing. Finder's "open with" and `open -a App file.md`
     /// deliver the open request shortly *after* launch, so showing the launcher immediately made it
